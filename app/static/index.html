@@ -47,6 +47,7 @@
   #toasts { position:fixed; right:16px; bottom:16px; display:flex; flex-direction:column; gap:8px; z-index:10; max-width:min(420px, calc(100vw - 32px)); }
   .toast { background:#101828; color:#fff; padding:10px 12px; border-radius:8px; box-shadow:0 4px 14px rgba(0,0,0,.2); cursor:pointer; }
   .toast.bad { background:var(--bad); } .toast.ok { background:var(--ok); }
+  p.ok { color:var(--ok); } p.warn { color:var(--bad); }
   @media (max-width: 800px) {
     main { grid-template-columns: 1fr; height:auto; }
     .col { overflow:visible; }
@@ -252,12 +253,18 @@ function renderDetail(d) {
     const pv = d.prd || {}, prd = pv.prd || {};
     body = pv.conflict_banner ? '<div class="banner">⚠ Conflicting requirements: affected sections frozen, dependent tickets on hold, decision pending.</div>' : '';
     body += prd.title ? `<h3>PRD v${esc(prd.version)} ${prd.approved_version ? '(approved v' + esc(prd.approved_version) + ')' : ''}: ${esc(prd.title)}</h3>
-      <p><b>Problem:</b> ${esc(prd.problem)}</p><p><b>Users:</b> ${esc(prd.users)}</p>
-      <b>Options</b>${table(arr(prd.options).map(o => `<tr><td>${esc(o.id)}</td><td>${esc(o.name)}</td><td>${esc(o.impact)}</td><td>effort ${esc(o.effort)}</td><td>${esc(o.risk)}</td></tr>`).join(''))}
-      <p><b>Chosen:</b> ${esc(prd.chosen)}</p>
-      <b>Success metrics</b>${table(arr(prd.metrics).map(m => `<tr><td>${esc(m.metric)}</td><td>baseline ${esc(m.baseline)}</td><td>target ${esc(m.target)}</td></tr>`).join(''))}
+      ${prd.ready === undefined ? '' : prd.ready ? '<p class="ok"><b>Implementation-ready</b></p>' : `<p class="warn"><b>Not implementation-ready:</b> ${esc(arr(prd.blocking).join('; '))}</p>`}
+      <p><b>Problem:</b> ${esc(prd.problem)}</p><p><b>Users:</b> ${esc(prd.users)}${arr(prd.affected_parties).length ? ' &mdash; also affects: ' + esc(arr(prd.affected_parties).join(', ')) : ''}</p>
+      ${prd.challenge ? `<p><b>Proposed solution, challenged:</b> ${esc(prd.challenge)}</p>` : ''}
+      ${arr(prd.existing_capabilities).length ? `<b>Existing capabilities</b><ul>${arr(prd.existing_capabilities).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${arr(prd.dependencies).concat(arr(prd.constraints)).length ? `<b>Dependencies and constraints</b><ul>${arr(prd.dependencies).concat(arr(prd.constraints)).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      <b>Options</b>${table(arr(prd.options).map(o => `<tr><td>${esc(o.id)}</td><td>${esc(o.name)}${o.source === 'model' ? ' <span class="muted">(model)</span>' : ''}</td><td>${esc(o.impact)}</td><td>effort ${esc(o.effort)}</td><td>${esc(o.risk)}</td></tr>`).join(''))}
+      <p><b>Recommendation:</b> ${esc(prd.chosen)}</p>
+      <b>Success metrics</b>${table(arr(prd.metrics).map(m => `<tr><td>${esc(m.metric)}</td><td>baseline ${esc(m.baseline)}</td><td>target ${esc(m.target)}</td><td>${esc(m.by || '')}</td></tr>`).join(''))}
+      ${arr(prd.requirements).length ? `<b>Requirements and acceptance criteria</b><ul>${arr(prd.requirements).map(r => `<li><b>${esc(r.id)}</b> ${esc(r.statement)}<ul>${arr(r.acceptance).map(x => `<li>${esc(x)}</li>`).join('')}</ul></li>`).join('')}</ul>` : ''}
       <b>Edge cases</b><ul>${arr(prd.edge_cases).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-      <b>Open questions</b><ul>${arr(prd.open_questions).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">No PRD on this case.</p>';
+      <b>Open questions</b><ul>${arr(prd.open_questions).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      ${prd.rollout ? `<p><b>Rollout:</b> ${esc(prd.rollout)}</p>` : ''}${prd.path ? `<p class="muted">Full PRD: ${esc(prd.path)}</p>` : ''}` : '<p class="muted">No PRD on this case.</p>';
     body += `<h3>Decision ledger (append-only)</h3>` + table(`<tr><th>id</th><th>status</th><th>statement</th><th>source</th><th>supersedes / by</th><th>reason</th></tr>${arr(d.ledger).map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.status)}</td><td>${esc(e.statement)}</td><td>${esc(e.source)} (${esc(e.source_role)})</td><td>${esc(e.supersedes || '')} ${e.superseded_by ? '→ ' + esc(e.superseded_by) : ''}</td><td class="muted">${esc(e.reason || '')}</td></tr>`).join('')}`);
     const tk = arr(d.tickets);
     body += `<h3>Tickets</h3>` + (!tk.length ? '<p class="muted">No tickets.</p>' : table(tk.map(t => `<tr><td>${esc(t.id)}</td><td>${esc(t.title)}</td><td>${esc(t.status)}</td><td>${t.status === 'done' ? '' : `<button class="sec" data-act="ticket-done" data-id="${esc(t.id)}">mark done</button>`}</td></tr>`).join('')));

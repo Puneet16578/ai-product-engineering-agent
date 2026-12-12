@@ -15,7 +15,7 @@ stages:
   open_pr:       {agent: fixer, single_shot: true}
   config_change: {agent: investigator, single_shot: true}
   explain:       {agent: supervisor}
-  prd:           {agent: pm,           budget: {question_rounds: 3}}
+  prd:           {agent: pm,           budget: {question_rounds: 4}}   # 3 discovery questions + 1 follow-up
   ticketing:     {agent: pm, single_shot: true}
   duplicate:     {agent: supervisor}
   follow_up:     {agent: follow_up}

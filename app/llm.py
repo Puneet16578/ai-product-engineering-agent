@@ -310,6 +310,26 @@ class ClaudeLLM:
                           json.dumps({"report": report, "observations": observations, "source": source,
                                       "previous_attempt_problem": feedback}), schema, effort="medium")
 
+    def prd_ideas(self, case_id, brief: dict, facts: dict[str, str]) -> dict:
+        """Extra alternatives and edge cases. Every item must name the fact it rests on ('basis');
+        items whose basis is not one of the given keys are dropped by the caller."""
+        item = lambda props: {"type": "array", "items": {"type": "object", "additionalProperties": False,  # noqa: E731
+                                                       "required": list(props), "properties": props}}
+        s = {"type": "string"}
+        schema = {"type": "object", "additionalProperties": False, "required": ["alternatives", "edge_cases", "acceptance"],
+                  "properties": {"alternatives": item({"name": s, "impact": s, "effort": {"type": "string", "enum": ["S", "M", "L"]},
+                                                       "risk": s, "basis": s}),
+                                 "edge_cases": item({"text": s, "basis": s}),
+                                 "acceptance": {"type": "array", "items": s}}}
+        return self._json(case_id, "prd_ideas", self.settings.model_small,
+                          "You are a product manager for a debt-collections platform. Given the request, the stakeholder's "
+                          "answers and facts found by tools, propose up to 3 ALTERNATIVE solutions to what was asked "
+                          "(cheaper, safer or more direct ways to fix the stated problem), up to 4 edge cases not already "
+                          "listed, and 3 Given/When/Then acceptance criteria for the core requirement. Each alternative "
+                          "and edge case must set basis to the key of the fact it rests on (or 'request' / "
+                          "'business_problem'). Do not repeat the existing options or edge cases.",
+                          json.dumps({"brief": brief, "facts": facts}), schema)
+
     def check_repro(self, case_id, report: dict, rules: list[dict], hypothesis: str, test: str, failure: str = "") -> dict:
         """Independent check (smaller model, separate call) that a failing test is the REPORTED problem
         and does not encode behaviour a business rule forbids. Seen live without it: for "the dialer hangs
@@ -401,7 +421,7 @@ class AzureLLM(ClaudeLLM):
     name = "azure"
     # Output caps per purpose: small for extraction/phrasing, room for reasoning on patches.
     DETERMINISTIC = ("check_repro", "classify_request", "extract_facts")
-    MAX_TOKENS = {"check_repro": 300, "diagnose": 8000, "classify_request": 120, "extract_facts": 300, "phrase_question": 200, "tag_evidence": 1200, "propose_patch": 8000}
+    MAX_TOKENS = {"prd_ideas": 900, "check_repro": 300, "diagnose": 8000, "classify_request": 120, "extract_facts": 300, "phrase_question": 200, "tag_evidence": 1200, "propose_patch": 8000}
     REASONING = ("gpt-oss", "o3", "o4", "gpt-5")
 
     def __init__(self, settings, store: Store):

@@ -54,7 +54,8 @@ agents:
   investigator: [case_read, knowledge_search, similar_cases, search_logs, query_db, read_config, read_rules,
                  deploy_history, job_runs, code_search, read_source, call_sandbox_api]
   fixer:        [case_read, code_search, workspace_write, run_tests, open_pr]
-  pm:           [case_read, knowledge_search, similar_cases, agent_activity, code_search, create_ticket, send_message]
+  pm:           [case_read, knowledge_search, similar_cases, agent_activity, code_search, read_rules, query_db,
+                 read_config, create_ticket, send_message]
   follow_up:    [case_read, send_message, call_sandbox_api, query_db]
   supervisor:   [case_read, send_message]
 

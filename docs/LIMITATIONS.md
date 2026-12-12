@@ -47,6 +47,22 @@ Stated plainly, so reviewers do not have to discover them.
   the statement onto the field.
 - There are no notification channels beyond the in-app outbox (no email or Slack).
 
+## Product requirements (features and enhancements)
+
+Evaluated on 8 requests (2 with hand-written templates, 6 without). Before: only the 2 templated
+ones produced a usable PRD; the other 6 asked no discovery questions and produced "TBD" with the
+request pasted in as the only requirement. Now every request goes through discovery (problem, users,
+measurable outcome; weak answers are challenged), grounding by tools (existing capabilities, code
+modules, business rules, whether the needed data exists) and a 12-section PRD with acceptance
+criteria and a readiness verdict. A missing data source (e.g. no language field for language-based
+assignment) blocks readiness. Offline, alternatives and edge cases come from a domain catalogue
+(`PRODUCT_DIMENSIONS`), so a request outside it gets only "as requested" and "do nothing"; in Azure
+mode one small-model call (~$0.0015) adds alternatives, edge cases and Given/When/Then criteria, each
+required to cite a gathered fact. Seen live: the model can still assume things (an "existing
+attendance app" that does not exist, a team-B-only scope nobody asked for); the PRD therefore needs
+product owner approval before tickets are created. The rubric used (`evals/prd_eval.py`) checks
+that each part is present and grounded, not that it is the best product decision.
+
 ## Issues without a playbook (investigate, reproduce, fix)
 
 Investigation always runs through the read-only integrations (docs, business rules, code search

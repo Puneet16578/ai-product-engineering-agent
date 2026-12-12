@@ -261,8 +261,21 @@ class Platform:
                     rec["resolved"] = True
                     st["assumptions"].append(f"User does not know: {u['question'] if u else rec['question']}")
                 elif u.get("free_text"):
-                    self._add_fact(case, u["fact"], text, f"user:{user}", confidence="medium")
-                    rec["resolved"] = True
+                    weak = kb.weak_pm_answer(uid, text)
+                    if not weak:
+                        self._add_fact(case, u["fact"], text, f"user:{user}", confidence="medium")
+                        rec["resolved"] = True
+                    else:
+                        rec["resolved"], rec["weak_reason"] = False, weak
+                        self.store.event(cid, "pm", "answer_challenged", {"unknown": uid, "reply": text, "why": weak})
+                    # A reply to another question that describes the pain is the business problem.
+                    if (uid != "pm_problem" and kb.PAIN.search(text) and len(text.split()) >= 6
+                            and not self._facts_of(st).get("business_problem")
+                            and any(a["unknown_id"] == "pm_problem" for a in st["asked"])):
+                        self._add_fact(case, "business_problem", text, f"user:{user}", confidence="medium")
+                        prec = self._asked_rec(st, "pm_problem")
+                        if prec is not None:
+                            prec["resolved"] = True
                 else:
                     # The reply did not contain this piece (partial or vague answer): keep it open so
                     # intake can follow up once, instead of treating the question as answered.
@@ -562,7 +575,8 @@ class Platform:
                              {"facts": self._facts_of(st), "dropped": st["dropped"]})
 
     def _unknown(self, st, uid):
-        for u in kb.UNKNOWNS.get(st["component"] or "", []) + kb.UNKNOWNS["_generic"] + [self._nature_unknown()]:
+        for u in (kb.UNKNOWNS.get(st["component"] or "", []) + kb.UNKNOWNS["_generic"] + kb.UNKNOWNS["_product"]
+                  + [self._nature_unknown()]):
             if u["id"] == uid:
                 return u
         return None
@@ -650,6 +664,9 @@ class Platform:
         unknowns = list(kb.UNKNOWNS.get(st["component"] or "", []))
         if stage == "intake":
             unknowns = [u for u in unknowns if not u["id"].startswith("pm_")]
+            if case["top_type"] in ("feature", "enhancement"):
+                # "Add a team filter to the dashboard" was asked "which number looks wrong?"
+                unknowns = [u for u in unknowns if u.get("ask") == "tool"]
             # Four tied types mean "no evidence", not "bug" (the first type in the list used to win the
             # tie, so "Can we get a mobile app?" was escalated as a bug). Ask how to route it first.
             evidence = any(t["kind"] == "type" and t["dir"] > 0 for t in st["tags"]) or any(c["score"] > 0 for c in st["causes"])
@@ -664,7 +681,7 @@ class Platform:
                     and unknowns != [self._nature_unknown()]):
                 unknowns += kb.UNKNOWNS["_generic"]   # no playbook: still gather what an engineer needs
         else:
-            unknowns = [u for u in unknowns if u["id"].startswith("pm_")]
+            unknowns = [u for u in unknowns if u["id"].startswith("pm_")] or list(kb.UNKNOWNS["_product"])
         cands = []
         for u in unknowns:
             if u["fact"] in facts or u["id"] in st["dropped"]:
@@ -698,7 +715,10 @@ class Platform:
                 continue
             cands.append((changes, u))
         cands.sort(key=lambda x: -x[0])
-        return [u for _, u in cands[:2]]
+        # Product discovery goes one question at a time: the next question depends on the last answer,
+        # and one free-text reply cannot be split between two open questions.
+        generic_pm = stage == "prd" and any(u["id"] in ("pm_problem", "pm_users", "pm_outcome") for _, u in cands)
+        return [u for _, u in cands[:1 if generic_pm else 2]]
 
     def _predicted_changes(self, case, u) -> int:
         st = case["state"]
@@ -1370,6 +1390,7 @@ class Platform:
         comp = st["component"]
         if not st.get("prd_grounded"):
             st["prd_grounded"] = True
+            self._pm_ground(case)
             facts = self._facts_of(st)
             if facts.get("proposed_solution"):
                 self._ledger_add(case, comp or "general", "_solution", f"Proposed solution: {facts['proposed_solution']}",
@@ -1398,10 +1419,21 @@ class Platform:
             if qs:
                 st["budgets"]["pm_rounds"] = st["budgets"].get("pm_rounds", 0) + 1
                 intro = self._pm_challenge(case)
-                st["asked"].extend({"unknown_id": q["id"], "question": q["question"], "answer": None, "ts": now()} for q in qs)
+                lines = []
+                for q in qs:
+                    rec = self._asked_rec(st, q["id"])
+                    if rec is not None and rec.get("resolved") is False:      # follow-up, not a new question
+                        rec.update(followups=rec.get("followups", 0) + 1, answer=None)
+                        lines.append(f"{rec.get('weak_reason') or 'One thing is still missing.'} {q['question']} "
+                                     f"({q.get('example', '')})")
+                        intro = ""
+                    else:
+                        st["asked"].append({"unknown_id": q["id"], "question": q["question"], "answer": None, "ts": now()})
+                        lines.append(q["question"])
+                qs_text = "\n".join(f"- {x}" for x in lines)
                 self._add_commitment(case, "information", "answers from requester", "requester", 24)
                 self._wait(case, {"kind": "question", "unknowns": [q["id"] for q in qs]},
-                           intro + "\n" + "\n".join(f"- {q['question']}" for q in qs))
+                           (intro + "\n" if intro else "") + qs_text)
                 return
         if not st.get("prd") or st["flags"].pop("prd_redraft", False):
             self._draft_prd(case)
@@ -1420,10 +1452,20 @@ class Platform:
             parts.append("There is also an open case that may explain part of the idle time: " + f["linked_open_case"].split(":")[0] + ".")
         if f.get("rule_reports"):
             parts.append("Note: " + f["rule_reports"])
+        if not f.get("proposed_solution") and not st.get("pm_challenged"):
+            st["pm_challenged"] = True
+            parts.append(f"You asked for: \"{st['original_text']}\". I've recorded that as the proposed solution, "
+                         "not yet as the requirement, so we can check it solves the real problem and compare it with "
+                         "alternatives.")
+            found = [str(v) for k, v in f.items() if k.startswith(("existing_capability:", "data_gap:", "rule:"))]
+            if found:
+                parts.append("What I found first: " + "; ".join(found[:3]) + ".")
         return " ".join(parts) or "To turn this into a requirement I need a few things only you know:"
 
     def _draft_prd(self, case):
         st = case["state"]
+        f0 = self._facts_of(st)
+        self._pm_data_check(case, " ".join(str(f0.get(k, "")) for k in ("business_problem", "affected_users", "expected_outcome")).lower())
         f = self._facts_of(st)
         comp = st["component"]
         reqs, options, metrics, edge, openq = [], [], [], [], []
@@ -1468,20 +1510,291 @@ class Platform:
             metrics = [{"metric": "report requests to engineering per week", "baseline": "(unknown - open question)", "target": "0"}]
             edge = ["very large date ranges", "role without phone access", "timezone of dates in export (IST)"]
         else:
-            chosen = "TBD"
-            reqs = [("general", "include", st["original_text"])]
-            openq.append("Problem statement needs a product owner review")
+            options, chosen, reqs, metrics, edge, openq = self._generic_prd_body(case, f)
         for field, pol, text in reqs:
             self._ledger_add(case, comp or "general", field, text, pol, case["requester"], case["requester_role"], "proposed")
+        if isinstance(self.llm, ClaudeLLM):
+            self._prd_model_ideas(case, f, options, edge)
+        nothing = [o for o in options if o["name"].startswith("Do nothing")] or [
+            {"name": "Do nothing / process change only", "impact": "baseline to compare against; no build cost",
+             "effort": "-", "risk": "problem persists", "deps": "-"}]
+        options[:] = [o for o in options if not o["name"].startswith("Do nothing")] + nothing[:1]   # always last
+        for i, o in enumerate(options):     # ids stay stable for the ones the recommendation names (before 'do nothing')
+            o["id"] = f"O{i + 1}"
+        openq[:] = [q for q in openq if not q.startswith("Product owner to choose")]
+        if len(options) > 2:
+            openq.append(f"Product owner to choose between {', '.join(o['id'] for o in options[:-1])} (recommendation above)")
+        sections = self._prd_common(case, f, options, edge, openq, metrics)
         st["prd"] = {"title": st["original_text"][:80], "version": (st.get("prd") or {}).get("version", 0) + 1,
-                     "problem": f"Requester ({case['requester']}) reports: {st['original_text']}",
-                     "users": "Collection agents and team leads" if comp == "productivity" else "Operations users",
+                     "problem": sections.pop("problem"), "users": sections.pop("users"),
                      "options": options, "chosen": chosen, "metrics": metrics, "edge_cases": edge,
-                     "open_questions": openq, "goals": [f.get("target_metric", "")], "non_goals": ["Production changes without review"]}
+                     "open_questions": openq, "goals": [g for g in [f.get("target_metric") or f.get("expected_outcome")] if g],
+                     "non_goals": ["Production changes without review"],
+                     "requirements": [{"id": f"R{i + 1}", "field": fl, "statement": tx, "policy": pol,
+                                       "acceptance": self._acceptance(case, f, fl, tx)} for i, (fl, pol, tx) in enumerate(reqs)],
+                     **sections}
+        st["prd"]["path"] = self._write_prd_markdown(case)
         self.store.event(case["id"], "pm", "prd_drafted", {"version": st["prd"]["version"]})
-        self._say(case, f"I've drafted PRD v{st['prd']['version']} (chosen approach: {chosen}). It lists options, "
-                        f"acceptance criteria, success metrics with baselines, edge cases and {len(openq)} open question(s). "
-                        "It now needs product owner approval before tickets are created.")
+        ready = st["prd"]["ready"]
+        self._say(case, f"I've drafted PRD v{st['prd']['version']} (recommended approach: {chosen}). It covers the problem, "
+                        f"affected users, {len(options)} option(s) including alternatives to what was asked, dependencies, "
+                        f"requirements with acceptance criteria, success metrics, {len(edge)} edge case(s) and "
+                        f"{len(openq)} open question(s). "
+                        + ("It is ready for product owner approval." if ready else
+                           "It is NOT implementation-ready yet: " + "; ".join(st["prd"]["blocking"]) + ".")
+                        + " Product owner approval is needed before tickets are created.")
+
+    # ---------------------------------------------------------------- product discovery helpers
+    DATA_NEEDS = {"language": (r"language|hindi|marathi|regional", ["language", "lang"]),
+                  "location": (r"gps|location", ["lat", "lon", "gps", "location"]),
+                  "visit records": (r"\bvisit", ["visit"]),
+                  "payment mandate": (r"autopay|mandate", ["mandate", "upi"]),
+                  "agent": (r"leaderboard|rank|agent", ["agent"]),
+                  "team": (r"\bteam", ["team"])}
+
+    def _pm_ground(self, case):
+        """Existing capabilities and dependencies, from the tools: docs, code, business rules, data."""
+        st, text = case["state"], case["state"]["original_text"]
+        t = lambda tool, **a: self._tool(case, "pm", tool, **a)  # noqa: E731
+        low = text.lower()
+        st["pm_dimensions"] = kb.product_dimensions(text)
+        caps = [c for c in kb.CAPABILITIES if any(k in low for k in c["keywords"])]
+        for c in caps:
+            self._add_fact(case, f"existing_capability:{c['id']}", f"Existing capability: {c['title']}", "product docs")
+        terms = [w for w in kb.search_terms(text, {}) if w not in kb.CODE_STOP]
+        for r in (t("knowledge_search", query=" ".join(terms)) or {"results": []})["results"][:3]:
+            if r["kind"] != "resolved_bug" and r["score"] >= 2:     # one shared word ("team") is not relevance
+                self._add_fact(case, f"related:{r['id']}", f"{r['title']}: {r['body'][:160]}", f"knowledge:{r['id']}")
+        mods = {}
+        for term in terms[:4]:
+            for h in (t("code_search", term=term) or {"hits": []})["hits"][:20]:
+                if not h["file"].endswith("__init__.py"):
+                    mods.setdefault(h["file"], set()).add(term)
+        for fl, ts in sorted(mods.items()):
+            self._add_fact(case, f"code_dependency:{fl}", f"{fl} (matches {', '.join(sorted(ts))})", "tool:code_search")
+        comps = ({st["component"]} | {c["component"] for c in caps}) - {None}
+        for comp in sorted(comps):
+            for r in (t("read_rules", component=comp) or {"rules": []})["rules"]:
+                self._add_fact(case, f"rule:{r['id']}", f"{r['id']}: {r['name']} (owner {r['owner_role']})", "tool:read_rules")
+        self._pm_data_check(case, low)
+        self.store.event(case["id"], "pm", "pm_grounded", {"dimensions": st["pm_dimensions"], "capabilities": [c["id"] for c in caps],
+                                                           "modules": sorted(mods)})
+
+    def _pm_data_check(self, case, low):
+        """Does the data the request (or the stakeholder's answers) depends on exist?"""
+        st = case["state"]
+        t = lambda tool, **a: self._tool(case, "pm", tool, **a)  # noqa: E731
+        done = set(st.setdefault("pm_data_checked", []))
+        needs = [n for n, (rx, _) in self.DATA_NEEDS.items() if re.search(rx, low) and n not in done]
+        st["pm_data_checked"] = sorted(done | set(needs))
+        if needs:
+            tables = [r["name"] for r in (t("query_db", sql="SELECT name FROM sqlite_master WHERE type='table'")
+                                          or {"rows": []})["rows"] if re.fullmatch(r"[a-z_]+", r["name"])]
+            cols = {}
+            for tb in tables:
+                rows = (t("query_db", sql=f"SELECT * FROM {tb} LIMIT 1") or {"rows": []})["rows"]
+                if rows:
+                    cols[tb] = list(rows[0])
+            for n in needs:
+                hits = [f"{tb}.{c}" for tb, cs in cols.items() for c in cs if any(w in c.lower() for w in self.DATA_NEEDS[n][1])]
+                if hits:
+                    self._add_fact(case, f"data_available:{n}", f"Data for {n}: {', '.join(hits[:4])}", "tool:query_db")
+                else:
+                    self._add_fact(case, f"data_gap:{n}", f"Data gap: no {n} field in any table ({', '.join(cols)})", "tool:query_db")
+
+    @staticmethod
+    def _outcome_parts(outcome: str) -> dict:
+        o = outcome or ""
+        ft = re.search(r"\bfrom\s+([^,;]+?)\s+to\s+([^,;]+?)(?=\s+(?:by|within|in|before)\b|[,;.]|$)", o, re.I)
+        when = re.search(r"\b(by (?:end of )?\w+(?: \w+)?|within \d+ \w+|in \d+ \w+|q[1-4])\b", o, re.I)
+        if ft:
+            return {"baseline": ft.group(1).strip(), "target": ft.group(2).strip(), "when": when.group(0) if when else None}
+        target = re.search(r"(\d+(?:\.\d+)?\s*%[^,.;]*|from [^,.;]+ to [^,.;]+|\d+\s*(?:x|times)|"
+                           r"(?:under|below|less than|at least|over|above|within)\s+\d+\s*\w+|\bzero\s+\w+(?:\s\w+)?|\bno more\s+\w+)", o, re.I)
+        when = re.search(r"\b(by (?:end of )?\w+(?: \w+)?|within \d+ \w+|in \d+ \w+|q[1-4])\b", o, re.I)
+        return {"baseline": None, "target": target.group(0).strip() if target else None, "when": when.group(0) if when else None}
+
+    def _generic_prd_body(self, case, f):
+        st, text = case["state"], case["state"]["original_text"]
+        dims = [kb.PRODUCT_DIMENSIONS[d] for d in st.get("pm_dimensions", [])]
+        caps = [v for k, v in f.items() if k.startswith("existing_capability:")]
+        gaps = [v for k, v in f.items() if k.startswith("data_gap:")]
+        external = any(d in st.get("pm_dimensions", []) for d in ("payments", "field_mobile", "customer_messaging"))
+        effort = "S-M" if caps else "L" if (gaps or external) else "M"
+        options = [{"id": "O1", "name": f"As requested: {text.rstrip('.?!')}", "impact": f.get("expected_outcome") or "as described by the requester",
+                    "effort": effort, "risk": "solves the stated symptom only if the problem is what we think" if not f.get("business_problem") else "-",
+                    "deps": "; ".join(d for dm in dims for d in dm["deps"][:1]) or "-"}]
+        if caps:
+            options.append({"id": f"O{len(options) + 1}", "name": f"Extend the existing capability ({caps[0].replace('Existing capability: ', '')})",
+                            "impact": "reuses what users already know", "effort": "S", "risk": "may not cover every need", "deps": "existing module"})
+        for dm in dims:
+            for name, why, eff in dm["alt"]:
+                if all(o["name"] != name for o in options):
+                    options.append({"id": f"O{len(options) + 1}", "name": name, "impact": why, "effort": eff,
+                                    "risk": "smaller scope than asked", "deps": "-"})
+        options.append({"id": f"O{len(options) + 1}", "name": "Do nothing / process change only",
+                        "impact": "baseline to compare against; no build cost", "effort": "-", "risk": "problem persists", "deps": "-"})
+        if gaps:
+            missing = ", ".join(g.split("no ", 1)[-1].split(" field")[0] for g in gaps)
+            chosen = f"Close the data gap first (no {missing} data), then pilot O1 with one team"
+        elif caps:
+            chosen = f"{options[1]['id']} (extend existing), pilot with one team"
+        elif len(options) > 2 and options[1]["effort"] == "S":
+            chosen = f"Pilot {options[1]['id']} ({options[1]['name']}) to test the need cheaply; build O1 if the metric moves"
+        else:
+            chosen = "O1 as an MVP with one team"
+        reqs = [("core", "include", self._as_requirement(text, f.get("business_problem")))]
+        for k, v in f.items():
+            if k.startswith("rule:"):
+                reqs.append((f"rule_{k[5:]}", "include", f"Must comply with {v}"))
+        for g in gaps:
+            reqs.append((f"data_{g.split(':')[0][:20]}", "include", g.replace("Data gap: no ", "Add a ").split(" field")[0] + " field and backfill it"))
+        oc = self._outcome_parts(f.get("expected_outcome", ""))
+        metrics = [{"metric": f.get("expected_outcome") or "(outcome not given)",
+                    "baseline": oc["baseline"] or "unknown - measure for 2 weeks before launch",
+                    "target": oc["target"] or "(target not given)", "by": oc["when"] or "(date not given)"}]
+        edge = [e for dm in dims for e in dm["edge"]]
+        openq = []
+        for key, q in (("business_problem", "What problem does this solve, and what does it cost today?"),
+                       ("affected_users", "Who exactly will use it and who else is affected?"),
+                       ("expected_outcome", "Which metric should move, by how much and by when?")):
+            if not f.get(key):
+                openq.append(q)
+        if f.get("expected_outcome") and not oc["target"]:
+            openq.append("What numeric target counts as success?")
+        openq += [f"{g} - where would this data come from?" for g in gaps]
+        openq += [f"{v.split(':')[0]} applies - owner to confirm the design complies" for k, v in f.items() if k.startswith("rule:")]
+        openq.append(f"Product owner to choose between {', '.join(o['id'] for o in options[:-1])} (recommendation above)")
+        return options, chosen, reqs, metrics, edge, openq
+
+    def _prd_common(self, case, f, options, edge, openq, metrics):
+        st, text = case["state"], case["state"]["original_text"]
+        dims = [kb.PRODUCT_DIMENSIONS[d] for d in st.get("pm_dimensions", [])]
+        acts = [str(v) for k, v in f.items() if k.startswith("activity_")]
+        problem = (f.get("business_problem") or f.get("report_need")
+                   or (f"Leadership wants more productive agents ({f['target_metric']}). Activity data shows where time goes: "
+                       + "; ".join(acts) if acts and f.get("target_metric") else None))
+        users = (f.get("affected_users") or f.get("teams_in_scope")
+                 or ("Collection agents and team leads" if st["component"] == "productivity" else None)
+                 or (self._user_phrase(f.get("report_need")) if re.search(r"lead|manager|finance|ops|team", f.get("report_need", ""), re.I) else None))
+        parties = sorted({p for dm in dims for p in dm["parties"]})
+        caps = [v for k, v in f.items() if k.startswith(("existing_capability:", "existing_export", "related:"))]
+        deps = ([v for k, v in f.items() if k.startswith(("code_dependency:", "data_available:", "data_gap:", "linked_open_case"))]
+                + [d for dm in dims for d in dm["deps"]])
+        rules = [v for k, v in f.items() if k.startswith("rule:")]
+        challenge = (f"The request names a solution (\"{text}\"). " + (f"The underlying problem is: {problem.rstrip('.')}. " if problem else
+                     "The underlying problem was not established; see open questions. ")
+                     + f"{len(options) - 1} alternative(s) are compared below, including doing nothing.")
+        blocking = []
+        if not problem:
+            blocking.append("the business problem is not established")
+        if not any(m.get("target") and not str(m["target"]).startswith("(") for m in metrics):
+            blocking.append("no measurable success target")
+        if not users:
+            blocking.append("affected users are not identified")
+        for g in (v for k, v in f.items() if k.startswith("data_gap:")):
+            blocking.append(f"{g.split(' (')[0].replace('Data gap: ', 'missing data: ')} - source not agreed")
+        return {"problem": (f"{problem} (requested by {case['requester']}: \"{text}\")" if problem else
+                            f"Requester ({case['requester']}) asks: {text}. Underlying problem not yet established."),
+                "users": users or "(not identified - open question)", "affected_parties": parties,
+                "challenge": challenge, "impact": f.get("expected_outcome") or f.get("target_metric") or "(not given)",
+                "existing_capabilities": caps, "dependencies": list(dict.fromkeys(deps)), "constraints": rules,
+                "rollout": "Pilot with one team for 2 weeks, compare the success metric with the baseline, then decide on full rollout.",
+                "ready": not blocking, "blocking": blocking}
+
+    def _acceptance(self, case, f, field, statement):
+        users = self._user_phrase(f.get("affected_users"))
+        oc = self._outcome_parts(f.get("expected_outcome", ""))
+        if field == "core" and case["state"].get("pm_model_acceptance"):
+            return case["state"]["pm_model_acceptance"] + ["Given a user without permission, when they try it, then access is refused and logged"]
+        if field == "core":
+            core = statement.split(", so that")[0].rstrip(".")
+            out = [f"Given {users}, when they use it, then: {core[0].lower() + core[1:]}",
+                   "Given a user without permission, when they try it, then access is refused and logged"]
+            if oc["target"]:
+                out.append(f"Success metric reaches {oc['target']}" + (f" (from {oc['baseline']})" if oc.get("baseline") else "")
+                           + (f" {oc['when']}" if oc["when"] else "") + " in the pilot team")
+            return out
+        if field.startswith("rule_"):
+            return [f"Given the rule is violated by an input, when the feature runs, then it is blocked (test per rule clause)"]
+        if field.startswith("data_"):
+            return ["Field exists, is populated for at least 95% of active records, and has an owner for updates"]
+        return [f"{statement} - verified by a test"]
+
+    @staticmethod
+    def _as_requirement(text: str, problem: str | None) -> str:
+        """'Can we get a mobile app for field agents?' -> 'Provide a mobile app for field agents'."""
+        t = text.strip().rstrip("?.! ")
+        t = re.sub(r"^(please\s+)?(can|could) (we|you) (get|have|add|build)\s+", "Provide ", t, flags=re.I)
+        t = re.sub(r"^(we'?d|we would|i'?d|i would) (love|like)( to have)?\s+", "Provide ", t, flags=re.I)
+        t = re.sub(r"^(we )?(need|want)( a feature)? to\s+", "", t, flags=re.I)
+        t = re.sub(r"^(we )?(need|want)\s+(an? |the )?", "Provide a ", t, flags=re.I)
+        t = re.sub(r"^(please\s+)?let\s+", "Let ", t, flags=re.I)
+        t = re.sub(r"^it would be (great|nice) to have\s+", "Provide ", t, flags=re.I)
+        t = t[0].upper() + t[1:]
+        return t + (f", so that this no longer happens: {problem.rstrip('.')}" if problem else "") + "."
+
+    @staticmethod
+    def _user_phrase(users: str | None) -> str:
+        m = re.search(r"\b(?:\d+\s+)?(?:[a-z]+\s){0,2}?(?:field agents|agents|team leads|ops leads|leads|managers|customers|"
+                      r"finance|compliance|operations|staff)\b", (users or "").lower())
+        return (m.group(0).strip() if m else "an intended user")
+
+    def _prd_model_ideas(self, case, f, options, edge):
+        """LLM modes: alternatives and edge cases beyond the catalogue, each tied to a gathered fact."""
+        st = case["state"]
+        keys = {k: str(v)[:200] for k, v in f.items() if not k.startswith(("_", "evidence:"))}
+        brief = {"request": st["original_text"], "existing_options": [o["name"] for o in options], "existing_edge_cases": edge}
+        try:
+            ideas = self.llm.prd_ideas(case["id"], brief, keys)
+        except Exception as e:
+            self.store.event(case["id"], "pm", "llm_prd_ideas_failed", {"error": str(e)[:200]})
+            return
+        ok_basis = set(keys) | {"request", "business_problem"}
+        kept, dropped = 0, []
+        for a in (ideas.get("alternatives") or [])[:3]:
+            if a.get("basis") in ok_basis and all(a["name"].lower() != o["name"].lower() for o in options):
+                options.insert(len(options), {"id": f"O{len(options) + 1}", "name": a["name"][:90], "impact": a["impact"][:120],
+                                              "effort": a["effort"], "risk": a["risk"][:100], "deps": f"basis: {a['basis']}",
+                                              "source": "model"})
+                kept += 1
+            else:
+                dropped.append(a.get("name"))
+        for e in (ideas.get("edge_cases") or [])[:4]:
+            if e.get("basis") in ok_basis and e["text"] not in edge:
+                edge.append(e["text"][:160]); kept += 1
+            else:
+                dropped.append(e.get("text"))
+        ac = [x[:200] for x in (ideas.get("acceptance") or []) if re.match(r"\s*given\b", x, re.I) and re.search(r"\bthen\b", x, re.I)]
+        if ac:
+            st["pm_model_acceptance"] = ac[:3]
+        self.store.event(case["id"], "pm", "llm_prd_ideas", {"kept": kept, "dropped_ungrounded": dropped})
+
+    def _write_prd_markdown(self, case) -> str:
+        st, p = case["state"], case["state"]["prd"]
+        L = [f"# PRD v{p['version']}: {p['title']}", "", f"Case {case['id']} - requested by {case['requester']}", "",
+             "## 1. Problem", p["problem"], "", "## 2. Users and affected parties", f"- Users: {p['users']}"]
+        L += [f"- Affected: {x}" for x in p.get("affected_parties", [])]
+        L += ["", "## 3. Proposed solution, challenged", p.get("challenge", ""), "",
+              "## 4. Business impact and success metrics", f"Expected outcome: {p.get('impact')}", "",
+              "| Metric | Baseline | Target | By |", "|---|---|---|---|"]
+        L += [f"| {m['metric']} | {m['baseline']} | {m['target']} | {m.get('by', '')} |" for m in p["metrics"]]
+        L += ["", "## 5. Existing capabilities"] + ([f"- {x}" for x in p.get("existing_capabilities", [])] or ["- none found"])
+        L += ["", "## 6. Dependencies and constraints"] + [f"- {x}" for x in p.get("dependencies", []) + p.get("constraints", [])]
+        L += ["", "## 7. Options considered", "| Id | Option | Impact | Effort | Risk |", "|---|---|---|---|---|"]
+        L += [f"| {o['id']} | {o['name']} | {o['impact']} | {o['effort']} | {o['risk']} |" for o in p["options"]]
+        L += ["", f"**Recommendation:** {p['chosen']}", "", "## 8. Requirements and acceptance criteria"]
+        for r in p.get("requirements", []):
+            L += [f"- **{r['id']}** {r['statement']}"] + [f"  - [ ] {a}" for a in r["acceptance"]]
+        L += ["", "## 9. Edge cases"] + [f"- {x}" for x in p["edge_cases"]]
+        L += ["", "## 10. Open questions"] + [f"- {x}" for x in p["open_questions"]]
+        L += ["", "## 11. Non-goals"] + [f"- {x}" for x in p["non_goals"]]
+        L += ["", "## 12. Rollout", p.get("rollout", ""), "", "## Readiness",
+              "Implementation-ready." if p["ready"] else "Not ready: " + "; ".join(p["blocking"])]
+        path = self.settings.artifacts / f"PRD-{case['id']}.md"
+        self.settings.artifacts.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(L), encoding="utf-8")
+        return str(path)
 
     def _stage_ticketing(self, case):
         st = case["state"]

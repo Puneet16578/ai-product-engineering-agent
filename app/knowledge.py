@@ -126,6 +126,105 @@ UNKNOWNS = {
 }
 
 
+# Product discovery for any feature/enhancement without a component-specific question set.
+# Asked one at a time, in this order, only if not already known.
+UNKNOWNS["_product"] = [
+    {"id": "pm_problem", "fact": "business_problem", "required": True, "ask": "user", "free_text": True,
+     "question": "What problem would this solve: what happens today without it, how often, and what does it cost (time, money, missed collections)?",
+     "why": "the request names a solution; the problem behind it decides whether it is the right one",
+     "example": "e.g. 'agents log visits on paper and we see them two days late'"},
+    {"id": "pm_users", "fact": "affected_users", "required": True, "ask": "user", "free_text": True,
+     "question": "Who would use it, roughly how many people, and who else is affected (customers, team leads, finance, compliance)?",
+     "why": "users and affected parties decide scope, permissions and rollout",
+     "example": "e.g. '40 field agents in Pune and Nagpur; their team leads review visits'"},
+    {"id": "pm_outcome", "fact": "expected_outcome", "required": True, "ask": "user", "free_text": True,
+     "question": "How will we know it worked: which number should move, from what to what, and by when?",
+     "why": "a measurable outcome turns the idea into something that can be accepted or rejected",
+     "example": "e.g. 'missed EMIs down from 12% to 8% within 3 months'"},
+]
+
+# Domain knowledge as data: when a request touches one of these areas, these are the edge cases,
+# dependencies, affected parties and lighter alternatives a product manager would raise.
+PRODUCT_DIMENSIONS = {
+    "customer_messaging": {
+        "match": r"whatsapp|sms|reminder|message|notif|template|link",
+        "parties": ["customers (receive the message)", "compliance (consent, template approval)"],
+        "deps": ["WhatsApp Business API and approved templates (notifier)", "customer contact consent / opt-out list"],
+        "edge": ["customer has opted out or has no WhatsApp", "template not approved or API key expired",
+                 "message delivered outside permitted hours"],
+        "alt": []},
+    "payments": {
+        "match": r"pay|upi|autopay|mandate|emi|link",
+        "parties": ["customers (pay)", "finance (reconciliation)"],
+        "deps": ["payment gateway / UPI provider integration", "reconciliation with the bank statement"],
+        "edge": ["payment fails or is pending for hours", "duplicate or partial payment", "payment made after the account moved to legal",
+                 "customer revokes the mandate"],
+        "alt": [("Payment link in the reminder (no mandate)", "lets customers pay in one tap without a recurring mandate", "S")]},
+    "field_mobile": {
+        "match": r"mobile|app|field|visit|offline|gps|location",
+        "parties": ["field agents", "team leads who review visits"],
+        "deps": ["device management and app distribution", "authentication for agents outside the office"],
+        "edge": ["no network during the visit (offline capture and later sync)", "lost or stolen phone holding customer data",
+                 "location capture without consent"],
+        "alt": [("Mobile-friendly web form for visit logging", "same data capture without building and distributing an app", "S"),
+                ("WhatsApp-based visit check-in", "zero install; structured message parsed into the system", "M")]},
+    "agent_ranking": {
+        "match": r"leaderboard|rank|compet|top agent|who collected|gamif|incentive",
+        "parties": ["agents (ranked)", "team leads", "compliance (recovery conduct)"],
+        "deps": ["per-agent collection totals (dashboard data)"],
+        "edge": ["agents with harder portfolios always rank low (unfair comparison)",
+                 "pressure to rank pushes aggressive recovery calls (RBI fair practices risk)",
+                 "reversed payments must not count towards rank"],
+        "alt": [("Team-level weekly summary instead of individual ranking", "keeps motivation without public individual comparison", "S"),
+                ("Personal progress vs own target", "motivates without ranking agents against each other", "S")]},
+    "language_assignment": {
+        "match": r"language|hindi|marathi|regional|assign|allocat|route",
+        "parties": ["agents", "customers", "team leads (workload balance)"],
+        "deps": ["customer preferred language field", "agent language skills field", "allocation logic in the dialer"],
+        "edge": ["customer language unknown or mixed", "too few agents for one language (queue imbalance)",
+                 "agent absent: fallback assignment"],
+        "alt": [("Language tag + filtered queue (agents pick)", "no automatic allocation; lower risk", "S")]},
+    "access_filtering": {
+        "match": r"filter|own team|per team|role|permission|view|only see",
+        "parties": ["team leads", "operations head"],
+        "deps": ["role and team membership (RBAC)"],
+        "edge": ["agent moves team mid-month: which team gets the history", "lead of several teams",
+                 "filtered totals must add up to the unfiltered total"],
+        "alt": [("Saved per-team view / scheduled per-team email", "same outcome without a new filter control", "S")]},
+    "export_data": {
+        "match": r"export|download|csv|report",
+        "parties": ["operations users", "compliance (PII)"],
+        "deps": ["reports module (CSV export)"],
+        "edge": ["very large date ranges", "role without access to phone numbers", "dates exported in IST, not UTC"],
+        "alt": []},
+}
+
+
+PAIN = re.compile(r"paper|manual|late|delay|lost|miss|forget|hang up|hangs up|wait|slow|error|complain|cost|takes? \d|"
+                  r"hours|days|\blow\b|drop|call us|reply asking|can't|cannot|unable|confus", re.I)
+
+
+def weak_pm_answer(uid: str, answer: str) -> str | None:
+    """Why an answer to a discovery question does not answer it (None if it does). A product manager
+    would push back on these instead of writing them into the PRD."""
+    a = answer.strip().lower()
+    if uid == "pm_problem":
+        if re.match(r"^(we )?(don'?t|do not) have (this|it|anything)|^(it'?s |this is |a )?(new|brand new)\b", a) or len(a.split()) < 5:
+            return "That tells me it doesn't exist yet, but not what goes wrong today without it."
+    if uid == "pm_outcome" and not re.search(r"%|percent|\bfrom\b.+\bto\b|reduc|increas|\bcut\b|fewer|lower|higher|faster|"
+                                            r"\bdown\b|\bup\b|improv|target|zero|no more|within", a):
+        return "That describes who or what is involved, but not which number should change or by how much."
+    if uid == "pm_users" and not re.search(r"agent|lead|customer|manager|staff|team|user|finance|compliance|ops|people|"
+                                          r"everyone|\ball\b|\d", a):
+        return "I still don't know who would use it or who else it affects."
+    return None
+
+
+def product_dimensions(text: str) -> list[str]:
+    t = text.lower()
+    return [k for k, d in PRODUCT_DIMENSIONS.items() if re.search(d["match"], t)]
+
+
 # Used when the component has no investigation playbook (e.g. "payment links"): gather what an
 # engineer would need before escalating, instead of escalating with nothing.
 UNKNOWNS["_generic"] = [
@@ -179,6 +278,9 @@ _TERM_STOP = {"customer", "customers", "agent", "agents", "please", "since", "to
               "being", "still", "really", "some", "team", "leads", "page", "working", "system", "issue", "problem",
               # in every module of this app, so they locate nothing
               "payment", "payments", "amount", "collection", "collections", "sent", "send"}
+# Words that match code identifiers by accident ("field agents" vs EXPORT_FIELDS).
+CODE_STOP = {"field", "fields", "collect", "data", "list", "name", "value", "item", "type", "week", "love", "need", "want",
+             "feature", "option", "able", "most"}
 
 
 def search_terms(text: str, facts: dict | None = None) -> list[str]:
