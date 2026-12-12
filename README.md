@@ -20,7 +20,7 @@ decision that it can revise, and follows the right path to closure:
 Follow-ups, reminders, escalations, reopening and an auditable event log run around all of these paths.
 
 > Design document: *Autonomous AI Product & Engineering Agent: architecture and workflow*
-> (Shiva Agarwal). This repository implements that design. Where it deviates, the reason is in
+> (Puneet Gupta). This repository implements that design. Where it deviates, the reason is in
 > [docs/DECISION_LOG.md](docs/DECISION_LOG.md).
 
 ## Quick start
