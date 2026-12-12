@@ -1,0 +1,336 @@
+"""Organisational knowledge (memory layer 3) used by the agents.
+
+* COMPONENTS: how a request maps to a component (keywords are only a cheap
+  first pass; the LLM extractor can override).
+* CAUSES: the library of known cause hypotheses per component, learned from
+  past incidents. Each cause names the TYPE it implies and the RESOLUTION path.
+  New causes are added here (or proposed by the LLM in online mode).
+* Evaluators: the CHECKS that confirm or rule out a cause using authorised
+  tools. They return evidence tags; they never decide the stage - scoring code
+  and policy guards do.
+* UNKNOWNS: what typically has to be known per component, with predicted
+  answers so the stopping rule can compute whether a question is worth asking.
+* PLAYBOOKS: reproducing tests + candidate patches from previously resolved
+  bugs, used by the Fixer in offline mode.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+COMPONENTS = {
+    "dashboard": ["dashboard", "collection number", "collections number", "total", "numbers", "figures"],
+    "dialer": ["dialer", "call customers", "calling", "call after", "calls", "7 pm", "7pm"],
+    "notifier": ["whatsapp", "message", "sms", "notification", "template"],
+    "reports": ["report", "export", "download", "csv"],
+    "productivity": ["productivity", "agent performance", "efficiency", "agents productive"],
+}
+
+# Existing capabilities (product documentation) - used to separate feature vs enhancement.
+CAPABILITIES = [
+    {"id": "CAP-reports-csv", "component": "reports", "title": "Reports: CSV export of payments",
+     "keywords": ["report", "export", "download", "csv"]},
+    {"id": "CAP-activity", "component": "productivity", "title": "Agent activity tracking (calls, talk, idle, wrap-up)",
+     "keywords": ["activity", "talk time", "idle", "wrap"]},
+    {"id": "CAP-dialer-window", "component": "dialer", "title": "Calling window enforcement from config",
+     "keywords": ["calling window", "call hours"]},
+]
+
+CAUSES = {
+    "dashboard": [
+        {"id": "tz_boundary", "label": "Daily totals cut at UTC midnight instead of IST business day",
+         "implies": "bug", "resolution": "fix", "playbook": "dashboard_tz"},
+        {"id": "reversal_double_count", "label": "Fully reversed payments still counted in totals",
+         "implies": "bug", "resolution": "fix", "playbook": "dashboard_reversal"},
+        {"id": "late_sync", "label": "Overnight payments sync job failed or ran late",
+         "implies": "config", "resolution": "config_change", "runbook": "rerun_payments_sync"},
+        {"id": "expectation_mismatch", "label": "Dashboard matches source data; expectation uses another scope",
+         "implies": "config", "resolution": "explain"},
+    ],
+    "dialer": [
+        {"id": "calling_window_rule", "label": "Calls blocked by the regulatory calling window (working as designed)",
+         "implies": "config", "resolution": "explain"},
+        {"id": "team_window_misconfigured", "label": "Team calling window set narrower than policy allows",
+         "implies": "config", "resolution": "config_change"},
+        {"id": "code_ignores_config", "label": "Dialer enforcement ignores the configured window",
+         "implies": "bug", "resolution": "fix"},
+        {"id": "pacing_low", "label": "Dialer pacing ratio set too low for a team",
+         "implies": "config", "resolution": "config_change"},
+    ],
+    "notifier": [
+        {"id": "key_expired", "label": "WhatsApp provider API key expired",
+         "implies": "config", "resolution": "config_change", "runbook": "renew_provider_key"},
+        {"id": "template_unapproved", "label": "Message template not approved by provider",
+         "implies": "config", "resolution": "config_change"},
+    ],
+}
+
+SYMPTOM_FILTER = {  # cheap first pass: which causes are plausible for the symptom words
+    "dialer": {"slow": ["pacing_low"], "_default": ["calling_window_rule", "team_window_misconfigured", "code_ignores_config"]},
+}
+
+UNKNOWNS = {
+    "dashboard": [
+        {"id": "metric_date", "fact": "date", "required": True, "ask": "user",
+         "question": "Which number looks wrong (daily total, monthly total, per agent?) and for which date?"},
+        {"id": "expected", "fact": "direction", "required": True, "ask": "user",
+         "question": "What number did you expect, and where does that figure come from (bank statement, finance report, another screen)? Is the dashboard higher or lower?",
+         "predicted": [
+             {"answer": "lower than the bank statement", "tags": [("tz_boundary", 1, "weak"), ("late_sync", 1, "weak")]},
+             {"answer": "higher than finance", "tags": [("reversal_double_count", 1, "weak")]},
+         ]},
+        {"id": "recent_change", "fact": "recent_deploy", "required": False, "ask": "tool",
+         "question": "Did anything change recently in the dashboard?", "tool": "deploy_history"},
+        {"id": "browser", "fact": "browser", "required": False, "ask": "user",
+         "question": "Which browser are you using?",
+         "predicted": [{"answer": "Chrome", "tags": []}, {"answer": "Edge", "tags": []}]},
+    ],
+    "dialer": [
+        {"id": "team", "fact": "team", "required": False, "ask": "tool", "tool": "search_logs",
+         "question": "Which team is affected?"},
+        {"id": "recent_change", "fact": "recent_deploy", "required": False, "ask": "tool", "tool": "deploy_history",
+         "question": "Did anything change recently in the dialer?"},
+    ],
+    "notifier": [
+        {"id": "scope", "fact": "scope", "required": False, "ask": "tool", "tool": "search_logs",
+         "question": "Is it all customers or a specific template?"},
+    ],
+    "productivity": [
+        {"id": "pm_metric", "fact": "target_metric", "required": True, "ask": "user",
+         "question": "Which outcome matters most to leadership here (calls per hour, promise-to-pay rate, amount collected), and what target would count as success?"},
+        {"id": "pm_scope", "fact": "teams_in_scope", "required": True, "ask": "user",
+         "question": "Which teams are in scope, and is there a deadline or budget constraint?"},
+    ],
+    "reports": [
+        {"id": "pm_need", "fact": "report_need", "required": True, "ask": "user",
+         "question": "Which report do you need to download, who uses it, and what decision does it support?"},
+    ],
+}
+
+
+def detect_component(text: str) -> str | None:
+    t = text.lower()
+    best, score = None, 0
+    for comp, kws in COMPONENTS.items():
+        s = sum(1 for k in kws if k in t)
+        if s > score:
+            best, score = comp, s
+    return best
+
+
+def causes_for(component: str | None, text: str) -> list[dict]:
+    all_c = CAUSES.get(component or "", [])
+    filt = SYMPTOM_FILTER.get(component or "")
+    if not filt:
+        return [dict(c, score=0) for c in all_c]
+    t = text.lower()
+    ids = None
+    for word, cids in filt.items():
+        if word != "_default" and word in t:
+            ids = cids
+    ids = ids or filt["_default"]
+    return [dict(c, score=0) for c in all_c if c["id"] in ids]
+
+
+def ist_date(ts: str) -> str:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(IST).date().isoformat()
+
+
+def ist_hhmm(ts: str) -> str:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(IST).strftime("%H:%M")
+
+
+# ------------------------------------------------------------ evaluators ----
+def _tag(cause, d, strength, text, source):
+    return {"target": cause, "kind": "cause", "dir": d, "strength": strength, "text": text, "source": source}
+
+
+def eval_dashboard(t, facts: dict, today: str) -> list[dict]:
+    """t(tool, **args) -> data | None (None = evidence unavailable)."""
+    tags = []
+    date = facts.get("date") or (datetime.fromisoformat(today) - timedelta(days=1)).date().isoformat()
+    api = t("call_sandbox_api", endpoint="dashboard.daily_total", date=date)
+    rows = t("query_db", sql="SELECT ts, amount, reversed, reversed_amount FROM payments")
+    if api is not None and rows is not None:
+        day = [r for r in rows["rows"] if ist_date(r["ts"]) == date]
+        source = sum(r["amount"] - (r["reversed_amount"] if r["reversed"] else 0) for r in day)
+        early = sum(r["amount"] - (r["reversed_amount"] if r["reversed"] else 0) for r in day if ist_hhmm(r["ts"]) < "05:30")
+        full_rev = sum(r["amount"] for r in day if r["reversed"] and r["reversed_amount"] >= r["amount"])
+        gap = round(api["value"] - source, 2)
+        fact = (f"Dashboard API total for {date} = {api['value']:,.0f}; direct query on payments (IST day, net of "
+                f"reversals) = {source:,.0f}; gap = {gap:,.0f}")
+        if abs(gap) < 1:
+            tags += [_tag("expectation_mismatch", 1, "strong", fact + " (dashboard matches source)", "query_db+api"),
+                     _tag("tz_boundary", -1, "strong", fact, "query_db+api"),
+                     _tag("reversal_double_count", -1, "strong", fact, "query_db+api")]
+        else:
+            tags.append(_tag("expectation_mismatch", -1, "strong", fact + " (dashboard disagrees with source)", "query_db+api"))
+            if gap < 0 and early and abs(-gap - early) < 1:
+                tags.append(_tag("tz_boundary", 1, "strong",
+                                 f"Gap {gap:,.0f} equals payments made 00:00-05:30 IST on {date} ({early:,.0f})", "query_db"))
+            elif gap < 0:
+                tags.append(_tag("tz_boundary", -1, "weak", f"Gap {gap:,.0f} does not match early-IST payments", "query_db"))
+            if gap > 0 and full_rev and abs(gap - full_rev) < 1:
+                tags.append(_tag("reversal_double_count", 1, "strong",
+                                 f"Gap +{gap:,.0f} equals fully reversed payments on {date} ({full_rev:,.0f})", "query_db"))
+            elif gap <= 0:
+                tags.append(_tag("reversal_double_count", -1, "strong",
+                                 "Dashboard is lower than source, so double counting cannot explain it", "query_db"))
+    src = t("code_search", term="def _business_date")
+    if src is not None and src["hits"]:
+        body = t("code_search", term="ts[:10]")
+        if body is not None and body["hits"]:
+            tags.append(_tag("tz_boundary", 1, "weak",
+                             f"Code: {body['hits'][0]['file']}:{body['hits'][0]['line']} buckets by `{body['hits'][0]['text']}` (UTC date string)", "code_search"))
+    deps = t("deploy_history", service="dashboard")
+    if deps is not None and deps["deploys"]:
+        d = deps["deploys"][0]
+        if d["ts"][:10] >= (datetime.fromisoformat(today) - timedelta(days=7)).date().isoformat():
+            for c in ("tz_boundary", "reversal_double_count"):
+                tags.append(_tag(c, 1, "weak", f"Recent deploy {d['id']} ({d['ts'][:10]}) touched {d['files']}: {d['summary']}", "deploy_history"))
+    jobs = t("job_runs", job="payments_sync")
+    if jobs is not None and jobs["runs"]:
+        last = jobs["runs"][0]
+        if last["status"] != "success":
+            tags.append(_tag("late_sync", 1, "strong", f"payments_sync run at {last['ts']} status={last['status']}", "job_runs"))
+        else:
+            tags.append(_tag("late_sync", -1, "strong", f"payments_sync ran successfully at {last['ts']}", "job_runs"))
+    d = facts.get("direction")
+    if d == "lower":
+        tags += [_tag("tz_boundary", 1, "weak", "User: dashboard lower than expected", "user"),
+                 _tag("reversal_double_count", -1, "weak", "User: dashboard lower than expected", "user")]
+    elif d == "higher":
+        tags += [_tag("reversal_double_count", 1, "weak", "User: dashboard higher than expected", "user"),
+                 _tag("tz_boundary", -1, "weak", "User: dashboard higher than expected", "user")]
+    return tags
+
+
+def eval_dialer(t, facts: dict, today: str) -> list[dict]:
+    tags = []
+    logs = t("search_logs", service="dialer", event="call_rejected")
+    team = facts.get("team")
+    if logs is not None and logs["count"]:
+        reasons = {l.get("reason") for l in logs["lines"]}
+        team = team or logs["lines"][0].get("team")
+        times = sorted(ist_hhmm(l["ts"]) for l in logs["lines"])
+        tags.append(_tag("calling_window_rule", 1, "weak",
+                         f"{logs['count']} dialer rejections {times[0]}-{times[-1]} IST with reason {', '.join(reasons)}", "search_logs"))
+    cfg = t("read_config", prefix="calling_window")
+    rules = t("read_rules", component="dialer")
+    if cfg is not None and rules is not None:
+        c = {r["key"]: r for r in cfg["config"]}
+        g_end = c.get("calling_window_end", {}).get("value")
+        t_end = c.get(f"calling_window_end.{team}", {}).get("value") if team else None
+        eff = t_end or g_end
+        rule = next((r for r in rules["rules"] if r["id"].startswith("R-CALL")), None)
+        allowed_end = rule["value_end"] if rule else None
+        # product/team-specific rule allowing later calls
+        for r in rules["rules"]:
+            if r["scope"] == team and r["value_end"]:
+                allowed_end = r["value_end"]
+        if rule:
+            src = f"Rule {rule['id']}: {rule['name']} (source: {rule['source']}, owner: {rule['owner_role']})"
+            if eff == allowed_end:
+                tags += [_tag("calling_window_rule", 1, "strong", f"Effective window end {eff} for {team or 'all'} equals allowed end {allowed_end}. {src}", "read_config+read_rules"),
+                         _tag("team_window_misconfigured", -1, "strong", f"Team window equals policy ({eff})", "read_config")]
+            elif eff and allowed_end and eff < allowed_end:
+                tags += [_tag("team_window_misconfigured", 1, "strong", f"calling_window_end.{team}={eff} but policy for {team} allows until {allowed_end}", "read_config+read_rules"),
+                         _tag("calling_window_rule", -1, "strong", f"Window {eff} is narrower than policy {allowed_end}", "read_config")]
+                if logs is not None and logs["count"]:
+                    early = [ist_hhmm(l["ts"]) for l in logs["lines"] if ist_hhmm(l["ts"]) < allowed_end]
+                    if early:
+                        tags.append(_tag("team_window_misconfigured", 1, "weak",
+                                         f"{len(early)} calls rejected at {early[0]}-{early[-1]} IST, inside the allowed policy window", "search_logs"))
+        if eff:
+            hh, mm = map(int, eff.split(":"))
+            before = f"{(hh * 60 + mm - 5) // 60:02d}:{(hh * 60 + mm - 5) % 60:02d}"
+            r1 = t("call_sandbox_api", endpoint="dialer.can_call", time=before, team=team)
+            if r1 is not None:
+                if r1["allowed"]:
+                    tags.append(_tag("code_ignores_config", -1, "strong", f"Sandbox reproduction: call at {before} allowed, matches configured end {eff}", "call_sandbox_api"))
+                else:
+                    tags.append(_tag("code_ignores_config", 1, "strong", f"Sandbox reproduction: call at {before} blocked although config allows until {eff}", "call_sandbox_api"))
+    if any(c for c in ("pacing_low",) if c in facts.get("_candidates", [])):
+        for tm in ("team_a", "team_b"):
+            r = t("call_sandbox_api", endpoint="dialer.pacing", team=tm)
+            if r is not None and r["ratio"] < 1.5:
+                tags.append(_tag("pacing_low", 1, "strong", f"dialer_pacing_ratio.{tm}={r['ratio']} (default 2.5)", "call_sandbox_api"))
+    return tags
+
+
+def eval_notifier(t, facts: dict, today: str) -> list[dict]:
+    tags = []
+    logs = t("search_logs", service="notifier", event="whatsapp_send_failed")
+    if logs is not None:
+        if logs["count"]:
+            errs = {l.get("error") for l in logs["lines"]}
+            tags.append(_tag("key_expired", 1 if "AUTH_KEY_EXPIRED" in errs else -1, "strong",
+                             f"{logs['count']} send failures, errors={sorted(errs)}", "search_logs"))
+        else:
+            tags.append(_tag("key_expired", -1, "weak", "No send failures in logs", "search_logs"))
+    cfg = t("read_config", prefix="whatsapp")
+    if cfg is not None:
+        c = {r["key"]: r["value"] for r in cfg["config"]}
+        exp = c.get("whatsapp_api_key_expires_at")
+        if exp and exp < today:
+            tags.append(_tag("key_expired", 1, "strong", f"whatsapp_api_key_expires_at={exp} is before today {today}", "read_config"))
+        st = c.get("whatsapp_template_status", "approved")
+        tags.append(_tag("template_unapproved", 1 if st != "approved" else -1, "strong", f"template status={st}", "read_config"))
+    return tags
+
+
+EVALUATORS = {"dashboard": eval_dashboard, "dialer": eval_dialer, "notifier": eval_notifier}
+
+
+# --------------------------------------------------------------- playbooks ----
+REPRO_TZ = '''from collections_app import dashboard
+
+
+def test_repro_payment_at_0100_ist_counts_in_that_ist_day():
+    # 01:00 IST on 11 Dec is 19:30 UTC on 10 Dec
+    rows = [{"ts": "2026-12-10T19:30:00Z", "amount": 1000, "reversed": 0, "reversed_amount": 0}]
+    assert dashboard.daily_total(rows, "2026-12-11") == 1000
+'''
+
+REPRO_REV = '''from collections_app import dashboard
+
+
+def test_repro_full_reversal_counts_zero():
+    rows = [{"ts": "2026-12-09T09:00:00Z", "amount": 15000, "reversed": 1, "reversed_amount": 15000}]
+    assert dashboard.daily_total(rows, "2026-12-09") == 0
+'''
+
+PLAYBOOKS = {
+    "dashboard_tz": {
+        "repro_test": REPRO_TZ,
+        "candidates": [
+            {"hypothesis": "H0: timestamps carry a stray 'Z'; strip it before taking the date",
+             "edits": [{"path": "collections_app/dashboard.py",
+                        "old": "    return ts[:10]",
+                        "new": "    return ts.replace(\"Z\", \"\")[:10]"}]},
+            {"hypothesis": "H1: business date must be the IST calendar date of the UTC timestamp",
+             "edits": [{"path": "collections_app/dashboard.py",
+                        "old": "    return ts[:10]",
+                        "new": "    return parse_ts(ts).astimezone(IST).date().isoformat()"}]},
+        ],
+    },
+    "dashboard_reversal": {
+        "repro_test": REPRO_REV,
+        "candidates": [
+            {"hypothesis": "H1: reversed rows should be excluded from totals",
+             "edits": [{"path": "collections_app/dashboard.py",
+                        "old": "    # Partial refunds: only the retained part counts.\n",
+                        "new": "    if p.get(\"reversed\"):\n        return 0.0\n    # Partial refunds: only the retained part counts.\n"}]},
+            {"hypothesis": "H2: reversals must subtract the reversed amount (covers full and partial reversals)",
+             "edits": [{"path": "collections_app/dashboard.py",
+                        "old": "    # Partial refunds: only the retained part counts.\n    if p.get(\"reversed\") and p.get(\"reversed_amount\", 0) < p[\"amount\"]:\n        return p[\"amount\"] - p[\"reversed_amount\"]\n    return p[\"amount\"]",
+                        "new": "    # Any reversal (full or partial) subtracts the reversed amount.\n    if p.get(\"reversed\"):\n        return p[\"amount\"] - p.get(\"reversed_amount\", 0)\n    return p[\"amount\"]"}]},
+        ],
+    },
+}
+
+RUNBOOKS = {
+    "rerun_payments_sync": "Owner re-runs payments_sync for the failed date; agent re-compares totals afterwards.",
+    "renew_provider_key": "Owner renews WhatsApp provider key in the provider console, updates whatsapp_api_key_expires_at, failed batch re-sent after approval; agent checks delivery rate.",
+}
