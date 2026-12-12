@@ -1,0 +1,13 @@
+services:
+  agent:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      # Leave ANTHROPIC_API_KEY empty to run the deterministic offline reasoner.
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LLM_MODE=${LLM_MODE:-}
+      - SANDBOX_TODAY=2026-12-12
+    volumes:
+      - agent-data:/data
+volumes:
+  agent-data:
