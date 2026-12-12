@@ -23,6 +23,14 @@ Follow-ups, reminders, escalations, reopening and an auditable event log run aro
 > (Puneet Gupta). This repository implements that design. Where it deviates, the reason is in
 > [docs/DECISION_LOG.md](docs/DECISION_LOG.md).
 
+## Live demo (Streamlit)
+
+`streamlit_app.py` is a Streamlit front end for the same agent, made for hosting on Streamlit
+Community Cloud: `streamlit run streamlit_app.py`. It runs the offline reasoner (no API keys, no
+model cost), gives each visitor a private fresh sandbox, and has the five demo scenarios one click
+away in the sidebar, with the exact replies to type. `packages.txt` installs git, which the fixer
+uses for its workspaces.
+
 ## Quick start
 
 ```bash
