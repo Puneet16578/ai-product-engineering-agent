@@ -78,5 +78,6 @@ docs/           ARCHITECTURE, DECISION_LOG, EVALUATION, LIMITATIONS, DEMO_SCRIPT
 - [Architecture and design](docs/ARCHITECTURE.md)
 - [Decision log](docs/DECISION_LOG.md) (considered, rejected and implemented)
 - [Evaluation](docs/EVALUATION.md) and [results](evals/results/RESULTS.md)
+- [Bug-investigation sandbox: in-depth analysis](docs/SANDBOX.md) (seeded bugs, evidence trails, verified weaknesses)
 - [Known limitations and unresolved problems](docs/LIMITATIONS.md)
 - [Demo video script](docs/DEMO_SCRIPT.md)
