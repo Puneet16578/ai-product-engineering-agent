@@ -1,5 +1,14 @@
 # Autonomous AI Product & Engineering Agent
 
+<p align="center">
+  <a href="https://ai-engineering-agent-demo.streamlit.app/"><img alt="Live demo" src="https://img.shields.io/badge/Live%20demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white"></a>
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-143%20passing-2EA44F">
+  <img alt="Evals" src="https://img.shields.io/badge/evals-21%2F21%20%C2%B7%20PRD%2064%2F64-2EA44F">
+  <img alt="LLM" src="https://img.shields.io/badge/LLM-offline%20%7C%20hybrid%20%7C%20Azure%20%7C%20Claude-6F42C1">
+</p>
+
 A case-management platform with an AI driving each case. A user describes a problem in plain
 language ("the collection dashboard is showing incorrect numbers"). The platform gathers context
 (tools first, then targeted questions), classifies the request with a scored and explained
@@ -19,114 +28,89 @@ decision that it can revise, and follows the right path to closure:
 
 Follow-ups, reminders, escalations, reopening and an auditable event log run around all of these paths.
 
-<p align="center">
-  <a href="https://ai-engineering-agent-demo.streamlit.app/"><img alt="Live demo" src="https://img.shields.io/badge/Live%20demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white"></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
-  <img alt="FastAPI" src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-143%20passing-2EA44F">
-  <img alt="Evals" src="https://img.shields.io/badge/evals-21%2F21%20%C2%B7%20PRD%2064%2F64-2EA44F">
-  <img alt="LLM" src="https://img.shields.io/badge/LLM-offline%20%7C%20hybrid%20%7C%20Azure%20%7C%20Claude-6F42C1">
-</p>
-
 ## Architecture at a glance
 
 ```mermaid
-flowchart LR
-    %% ───────────── People ─────────────
-    subgraph USERS["👥 People & roles (RBAC)"]
-        direction TB
-        REQ["🙋 Requesters<br/>Ops · Team leads"]
-        PO["🧭 Product owner"]
-        ENG["🛠️ Engineers"]
-        CMP["⚖️ Compliance"]
+flowchart TB
+    subgraph USERS["👥  PEOPLE  ·  role-based access"]
+        direction LR
+        REQ["🙋 Requesters<br/>Ops agents · Team leads"]
+        PO["🧭 Product owner<br/>approves PRDs"]
+        ENG["🛠️ Engineers<br/>review · merge · extend"]
+        CMP["⚖️ Compliance<br/>regulatory sign-off"]
     end
 
-    %% ───────────── Front ends ─────────────
-    subgraph FRONT["🖥️ Front ends"]
-        direction TB
+    subgraph FRONT["🖥️  FRONT ENDS"]
+        direction LR
         UI["Web UI<br/>chat · evidence · timeline · PRD"]
-        ST["Streamlit demo<br/>5 one-click scenarios"]
         API["FastAPI<br/>23 REST endpoints"]
+        ST["Streamlit demo<br/>5 one-click scenarios"]
     end
 
-    %% ───────────── Brain ─────────────
-    subgraph CORE["🧠 Orchestrator · app/platform.py"]
+    subgraph CORE["🧠  ORCHESTRATOR  ·  one supervisor loop, one agent per stage"]
+        direction LR
+        INTAKE["💬 Intake<br/>tools first,<br/>then 1 question"]
+        CLS{"🏷️ Classify<br/>scored &<br/>revisable"}
+        INV["🔎 Investigate<br/>logs · SQL ·<br/>deploys · code"]
+        FIX["🧪 Fix<br/>failing test →<br/>patch → suite"]
+        PM["📄 PM agent<br/>challenge idea →<br/>grounded PRD"]
+        FU["🔁 Follow-up<br/>verify · reopen<br/>· close"]
+        INTAKE --> CLS
+        CLS -- "bug · config · rule" --> INV
+        INV -- "cause proven" --> FIX
+        FIX -- "PR → human merge" --> FU
+        CLS -- "feature" --> PM
+        PM -- "approved → tickets" --> FU
+    end
+
+    subgraph GUARD["🛡️  GUARD RAILS"]
         direction TB
-        SUP{{"Supervisor loop<br/>stage graph from workflow.yaml"}}
-        INTAKE["💬 Intake agent<br/>tools first, then 1 question at a time"]
-        CLS["🏷️ Classifier<br/>scored · explained · revisable"]
-        INV["🔎 Investigator<br/>logs · data · deploys · code"]
-        FIX["🧪 Fixer<br/>failing test → patch → full suite"]
-        PM["📄 PM agent<br/>challenge solution → grounded PRD"]
-        FU["🔁 Follow-up<br/>verify · reopen · close"]
-        VOICE["🗣️ Voice<br/>plain-language replies"]
+        POL["Policy engine<br/>stage graph · guards · budgets"]
+        GW["Tool gateway<br/>risk classes R0 → R5<br/>❌ production writes always denied"]
+        LED["Decision ledger<br/>append-only · conflicts escalated"]
     end
 
-    %% ───────────── Guard rails ─────────────
-    subgraph GUARD["🛡️ Guard rails"]
-        direction TB
-        POL["Policy engine<br/>guards · budgets · transitions"]
-        GW["Tool gateway<br/>risk classes R0–R5<br/>R5 production = always denied"]
-        LEDGER["Append-only decision ledger<br/>conflicts never overwritten"]
-    end
-
-    %% ───────────── Models ─────────────
-    subgraph MODELS["🤖 Model layer · app/llm.py"]
+    subgraph MODELS["🤖  MODEL LAYER"]
         direction TB
         OFF["Offline reasoner<br/>$0 · deterministic"]
-        HYB["Hybrid<br/>offline facts + model reasoning"]
+        HYB["Hybrid ⭐<br/>offline facts + model reasoning"]
         AZ["Azure AI Foundry<br/>gpt-4.1-mini · gpt-oss-120b"]
         CL["Anthropic Claude"]
     end
 
-    %% ───────────── World ─────────────
-    subgraph WORLD["🏦 Sandbox collections app"]
+    subgraph WORLD["🏦  SANDBOX COLLECTIONS APP"]
         direction TB
         LOGS[("Logs · job runs<br/>deploy history")]
-        DB[("Read-only DB<br/>seed data")]
-        CODE["Source + git workspaces<br/>dashboard · dialer · reports"]
+        DB[("Read-only DB")]
+        CODE["Code in isolated<br/>git workspaces"]
         TESTS["pytest<br/>visible + hidden tests"]
     end
 
-    %% ───────────── Memory ─────────────
-    subgraph STORE["💾 Memory · SQLite"]
+    subgraph STORE["💾  MEMORY"]
         direction TB
-        EVT[("Cases · events<br/>tamper-proof triggers")]
-        KN[("Knowledge<br/>learned fixes · learned PRDs")]
-        AUD[("Tool & LLM call audit<br/>cost budget")]
+        EVT[("Cases · events<br/>tamper-proof log")]
+        KN[("Learned fixes<br/>& learned PRDs")]
+        AUD[("Audit of every<br/>tool & model call")]
     end
 
-    REQ & PO & ENG & CMP --> UI & ST
-    UI --> API --> SUP
-    ST --> SUP
-    SUP --> INTAKE --> CLS
-    CLS -->|bug / config / rule| INV
-    CLS -->|feature / enhancement| PM
-    INV -->|confirmed cause| FIX
-    FIX -->|PR for human review| FU
-    PM -->|approved PRD → tickets| FU
-    INTAKE & INV & FIX & PM & FU -.-> VOICE
-    SUP <--> POL
-    INV & FIX --> GW
-    PM --> LEDGER
-    GW --> LOGS & DB & CODE & TESTS
-    CLS & INV & FIX & PM -.-> MODELS
-    SUP --> EVT
-    FIX & PM -->|learn on merge / approval| KN
-    KN -->|reuse offline, $0| INV
-    GW --> AUD
+    USERS ==> FRONT ==> CORE
+    CORE <==> GUARD
+    CORE -.-> MODELS
+    GUARD ==> WORLD
+    CORE ==> STORE
+    KN -. "reused offline next time · $0" .-> INV
 
-    classDef people fill:#1f6feb,stroke:#58a6ff,color:#fff
-    classDef front fill:#8250df,stroke:#d2a8ff,color:#fff
-    classDef core fill:#0d1117,stroke:#3fb950,color:#e6edf3,stroke-width:2px
-    classDef guard fill:#9a3412,stroke:#fb923c,color:#fff
-    classDef model fill:#6f42c1,stroke:#c297ff,color:#fff
-    classDef world fill:#0e7490,stroke:#67e8f9,color:#fff
-    classDef store fill:#374151,stroke:#9ca3af,color:#fff
+    classDef people fill:#1f6feb,stroke:#58a6ff,color:#ffffff,stroke-width:2px
+    classDef front fill:#8250df,stroke:#d2a8ff,color:#ffffff,stroke-width:2px
+    classDef core fill:#1a7f37,stroke:#56d364,color:#ffffff,stroke-width:2px
+    classDef guard fill:#bc4c00,stroke:#ffa657,color:#ffffff,stroke-width:2px
+    classDef model fill:#6e40c9,stroke:#c297ff,color:#ffffff,stroke-width:2px
+    classDef world fill:#0e7490,stroke:#67e8f9,color:#ffffff,stroke-width:2px
+    classDef store fill:#57606a,stroke:#afb8c1,color:#ffffff,stroke-width:2px
     class REQ,PO,ENG,CMP people
-    class UI,ST,API front
-    class SUP,INTAKE,CLS,INV,FIX,PM,FU,VOICE core
-    class POL,GW,LEDGER guard
+    class UI,API,ST front
+    class INTAKE,CLS,INV,FIX,PM,FU core
+    class POL,GW,LED guard
     class OFF,HYB,AZ,CL model
     class LOGS,DB,CODE,TESTS world
     class EVT,KN,AUD store
@@ -135,31 +119,40 @@ flowchart LR
 ### Case lifecycle: every request is a state machine
 
 ```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> intake: user describes problem
-    intake --> classify: gathering complete
-    classify --> duplicate: same open / released issue
-    classify --> investigate: needs evidence
-    classify --> prd: feature or enhancement
-    investigate --> classify: evidence says different type
-    investigate --> fix: confirmed bug cause
-    investigate --> config_change: confirmed config issue
-    investigate --> explain: intended behaviour (e.g. 7 PM rule)
-    investigate --> escalated: budget exhausted
-    escalated --> investigate: engineer extends budget
-    fix --> investigate: fix contradicts cause
-    fix --> open_pr: repro fails on base, suite green
-    open_pr --> follow_up: human merges & releases
-    config_change --> follow_up: owner (+ compliance) approves
-    explain --> follow_up
-    prd --> ticketing: product owner approves
-    ticketing --> follow_up
-    duplicate --> investigate: regression
-    follow_up --> investigate: "still broken" (reopen)
-    follow_up --> closed: requester confirms
-    closed --> [*]
+flowchart TD
+    START(["🙋 User describes the problem"]) --> intake["💬 intake<br/>gather context"]
+    intake --> classify{"🏷️ classify"}
+    classify -- "same issue" --> duplicate["🔗 duplicate"]
+    duplicate -. "already released → regression" .-> investigate
+    classify -- "needs evidence" --> investigate["🔎 investigate<br/>budget: 12 tool calls"]
+    classify -- "feature / enhancement" --> prd["📄 prd<br/>discovery → draft"]
+    investigate -. "evidence says<br/>different type" .-> classify
+    investigate -- "bug cause proven" --> fix["🧪 fix<br/>budget: 3 attempts"]
+    investigate -- "config issue" --> config["⚙️ config_change<br/>owner + compliance approve"]
+    investigate -- "works as designed" --> explain["📘 explain<br/>rule, source & owner"]
+    investigate -- "budget exhausted" --> escalated["🚨 escalated<br/>full report to engineer"]
+    escalated -. "engineer extends budget" .-> investigate
+    fix -. "fix contradicts cause" .-> investigate
+    fix -- "test fails on old code,<br/>whole suite green" --> pr["🔀 open_pr<br/>human review"]
+    prd -- "product owner approves" --> ticketing["🎫 ticketing"]
+    pr -- "merged & released" --> follow["🔁 follow_up"]
+    config --> follow
+    explain --> follow
+    ticketing --> follow
+    follow -. "still broken → reopen" .-> investigate
+    follow -- "requester confirms" --> closed(["✅ closed · fix learned"])
+
+    classDef start fill:#1f6feb,stroke:#58a6ff,color:#fff
+    classDef work fill:#1a7f37,stroke:#56d364,color:#fff
+    classDef human fill:#bc4c00,stroke:#ffa657,color:#fff
+    classDef done fill:#57606a,stroke:#afb8c1,color:#fff
+    class START start
+    class intake,classify,investigate,fix,prd,duplicate work
+    class config,explain,escalated,pr,ticketing human
+    class follow,closed done
 ```
+
+<sub>🟩 agent works autonomously · 🟧 a human approves or takes over · dotted arrows go back a step when the evidence says so</sub>
 
 ### Bug path: proven with a failing test before any fix
 
