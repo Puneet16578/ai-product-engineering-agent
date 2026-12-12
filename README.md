@@ -35,63 +35,63 @@ Follow-ups, reminders, escalations, reopening and an auditable event log run aro
 flowchart TB
     subgraph USERS["👥  PEOPLE  ·  role-based access"]
         direction LR
-        REQ["Requesters<br/>Ops agents · Team leads"]
+        REQ["Requesters<br/>ops agents,<br/>team leads"]
         PO["Product owner<br/>approves PRDs"]
-        ENG["Engineers<br/>review · merge · extend"]
-        CMP["Compliance<br/>regulatory sign-off"]
+        ENG["Engineers<br/>review, merge,<br/>extend budget"]
+        CMP["Compliance<br/>regulatory<br/>sign-off"]
     end
 
     subgraph FRONT["🖥️  FRONT ENDS"]
         direction LR
-        UI["Web UI<br/>chat · evidence · timeline · PRD"]
-        API["FastAPI<br/>23 REST endpoints"]
-        ST["Streamlit demo<br/>5 one-click scenarios"]
+        UI["Web UI<br/>chat, evidence,<br/>timeline, PRD"]
+        API["FastAPI<br/>23 endpoints"]
+        ST["Streamlit demo<br/>5 scenarios"]
     end
 
-    subgraph CORE["🧠  ORCHESTRATOR  ·  one supervisor loop, one agent per stage"]
+    subgraph CORE["🧠  ORCHESTRATOR · one agent per stage"]
         direction LR
         INTAKE["Intake<br/>tools first,<br/>then 1 question"]
         CLS{"Classify<br/>scored &<br/>revisable"}
-        INV["Investigate<br/>logs · SQL ·<br/>deploys · code"]
-        FIX["Fix<br/>failing test →<br/>patch → suite"]
-        PM["PM agent<br/>challenge idea →<br/>grounded PRD"]
-        FU["Follow-up<br/>verify · reopen<br/>· close"]
+        INV["Investigate<br/>logs, SQL,<br/>deploys, code"]
+        FIX["Fix<br/>failing test,<br/>patch, suite"]
+        PM["PM agent<br/>challenge idea,<br/>grounded PRD"]
+        FU["Follow-up<br/>verify, reopen,<br/>close"]
         INTAKE --> CLS
-        CLS -- "bug · config · rule" --> INV
+        CLS -- "bug / config" --> INV
         INV -- "cause proven" --> FIX
-        FIX -- "PR → human merge" --> FU
+        FIX -- "PR, human merge" --> FU
         CLS -- "feature" --> PM
-        PM -- "approved → tickets" --> FU
+        PM -- "approved" --> FU
     end
 
     subgraph GUARD["🛡️  GUARD RAILS"]
         direction TB
-        POL["Policy engine<br/>stage graph · guards · budgets"]
-        GW["Tool gateway<br/>risk classes R0 → R5<br/>production writes always denied"]
-        LED["Decision ledger<br/>append-only · conflicts escalated"]
+        POL["Policy engine<br/>stage graph,<br/>guards, budgets"]
+        GW["Tool gateway<br/>risk classes R0-R5<br/>R5 production:<br/>always denied"]
+        LED["Decision ledger<br/>append-only,<br/>no overwrites"]
     end
 
     subgraph MODELS["🤖  MODEL LAYER"]
         direction TB
-        OFF["Offline reasoner<br/>$0 · deterministic"]
-        HYB["Hybrid <br/>offline facts + model reasoning"]
-        AZ["Azure AI Foundry<br/>gpt-4.1-mini · gpt-oss-120b"]
+        OFF["Offline reasoner<br/>$0, deterministic"]
+        HYB["Hybrid (default)<br/>offline facts +<br/>model reasoning"]
+        AZ["Azure AI Foundry<br/>gpt-4.1-mini<br/>gpt-oss-120b"]
         CL["Anthropic Claude"]
     end
 
     subgraph WORLD["🏦  SANDBOX COLLECTIONS APP"]
         direction TB
-        LOGS[("Logs · job runs<br/>deploy history")]
+        LOGS[("Logs, job runs,<br/>deploy history")]
         DB[("Read-only DB")]
-        CODE["Code in isolated<br/>git workspaces"]
-        TESTS["pytest<br/>visible + hidden tests"]
+        CODE["Source code in<br/>git workspaces"]
+        TESTS["pytest<br/>visible + hidden"]
     end
 
     subgraph STORE["💾  MEMORY"]
         direction TB
-        EVT[("Cases · events<br/>tamper-proof log")]
-        KN[("Learned fixes<br/>& learned PRDs")]
-        AUD[("Audit of every<br/>tool & model call")]
+        EVT[("Cases, events<br/>tamper-proof")]
+        KN[("Learned fixes<br/>and PRDs")]
+        AUD[("Audit of tool<br/>and model calls")]
     end
 
     USERS ==> FRONT ==> CORE
@@ -99,7 +99,7 @@ flowchart TB
     CORE -.-> MODELS
     GUARD ==> WORLD
     CORE ==> STORE
-    KN -. "reused offline next time · $0" .-> INV
+    KN -. "reused, $0" .-> INV
 
     classDef people fill:#1f6feb,stroke:#58a6ff,color:#ffffff,stroke-width:2px
     classDef front fill:#8250df,stroke:#d2a8ff,color:#ffffff,stroke-width:2px
@@ -122,27 +122,27 @@ flowchart TB
 ```mermaid
 %%{init: {"themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "14px"}, "flowchart": {"htmlLabels": false, "padding": 16, "nodeSpacing": 40, "rankSpacing": 50}}}%%
 flowchart TD
-    START(["User describes the problem"]) --> intake["intake<br/>gather context"]
+    START(["New request"]) --> intake["intake<br/>gather context"]
     intake --> classify{"classify"}
     classify -- "same issue" --> duplicate["duplicate"]
-    duplicate -. "already released → regression" .-> investigate
-    classify -- "needs evidence" --> investigate["investigate<br/>budget: 12 tool calls"]
-    classify -- "feature / enhancement" --> prd["prd<br/>discovery → draft"]
-    investigate -. "evidence says<br/>different type" .-> classify
-    investigate -- "bug cause proven" --> fix["fix<br/>budget: 3 attempts"]
-    investigate -- "config issue" --> config["config_change<br/>owner + compliance approve"]
-    investigate -- "works as designed" --> explain["explain<br/>rule, source & owner"]
-    investigate -- "budget exhausted" --> escalated["escalated<br/>full report to engineer"]
-    escalated -. "engineer extends budget" .-> investigate
-    fix -. "fix contradicts cause" .-> investigate
-    fix -- "test fails on old code,<br/>whole suite green" --> pr["open_pr<br/>human review"]
-    prd -- "product owner approves" --> ticketing["ticketing"]
-    pr -- "merged & released" --> follow["follow_up"]
+    duplicate -. "regression" .-> investigate
+    classify -- "needs evidence" --> investigate["investigate<br/>max 12 tool calls"]
+    classify -- "feature" --> prd["prd<br/>discovery, draft"]
+    investigate -. "other type" .-> classify
+    investigate -- "cause proven" --> fix["fix<br/>max 3 attempts"]
+    investigate -- "config" --> config["config_change<br/>owner approves"]
+    investigate -- "by design" --> explain["explain<br/>rule and owner"]
+    investigate -- "out of budget" --> escalated["escalated<br/>report to engineer"]
+    escalated -. "budget extended" .-> investigate
+    fix -. "contradicts" .-> investigate
+    fix -- "proven + green" --> pr["open_pr<br/>human review"]
+    prd -- "PO approves" --> ticketing["ticketing"]
+    pr -- "released" --> follow["follow_up"]
     config --> follow
     explain --> follow
     ticketing --> follow
-    follow -. "still broken → reopen" .-> investigate
-    follow -- "requester confirms" --> closed(["closed · fix learned"])
+    follow -. "reopen" .-> investigate
+    follow -- "confirmed" --> closed(["closed"])
 
     classDef start fill:#1f6feb,stroke:#58a6ff,color:#fff
     classDef work fill:#1a7f37,stroke:#56d364,color:#fff
