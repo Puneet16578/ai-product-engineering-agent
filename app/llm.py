@@ -91,7 +91,7 @@ class OfflineReasoner:
             f["_correction"] = True
         # First number that looks like money (has a comma, a k/lakh unit, or 5+ digits); dates and
         # small numbers earlier in the sentence ("11 Dec - it is 38,000 lower") are skipped.
-        for m in re.finditer(r"(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|l|lakh|lakhs)?\b", t.replace("â‚¹", "").replace("₹", "")):
+        for m in re.finditer(r"(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|l|lakh|lakhs)?\b", t.replace("\u20b9", "")):
             if "," in m.group(1) or m.group(2) or len(m.group(1)) >= 5:
                 if re.match(r"20\d\d-", t[m.start():m.start() + 5]):
                     continue
@@ -261,10 +261,43 @@ class ClaudeLLM:
                   "properties": {"hypothesis": {"type": "string"}, "old": {"type": "string"},
                                  "new": {"type": "string"}, "repro_test": {"type": "string"}}}
         return self._json(case_id, "propose_patch", self.settings.model_large,
-                          "You fix bugs test-first in collections_app/dashboard.py. Return the smallest edit as an exact "
-                          "'old' snippet (must occur once) and its replacement, plus a pytest file that fails before the fix. "
-                          "Never edit existing tests.",
+                          "You fix bugs test-first in collections_app/dashboard.py. Fill the JSON fields exactly:\n"
+                          "- hypothesis: ONE sentence naming what is wrong and how the edit fixes it.\n"
+                          "- old: one or more complete lines copied VERBATIM from the source (same indentation), "
+                          "occurring exactly once. No ellipses, no placeholders, no prose.\n"
+                          "- new: the replacement lines, valid Python, smallest change that fixes the cause.\n"
+                          "- repro_test: a complete pytest file (ASCII only) that imports `from collections_app import "
+                          "dashboard`, defines at least one `def test_...`, FAILS on the current source and passes "
+                          "after the edit.\nNever edit existing tests. If previous_failure is given, fix what it reports.",
                           json.dumps({"source": source, "cause": cause, "previous_failure": failure}), schema, effort="high")
+
+
+def patch_problems(source: str, p: dict) -> list[str]:
+    """Cheap checks on a proposed patch before it costs a fix attempt (seen live: a reasoning model
+    returned 'old' = '..., ' with its own reasoning in the hypothesis field)."""
+    import ast
+
+    probs = []
+    old, new, test = p.get("old") or "", p.get("new") or "", p.get("repro_test") or ""
+    n = source.count(old) if old.strip() else 0
+    if n != 1:
+        probs.append(f"'old' must occur exactly once in the source, found {n} times; copy whole lines verbatim")
+    else:
+        try:
+            ast.parse(source.replace(old, new))
+        except SyntaxError as e:
+            probs.append(f"the patched source is not valid Python: {e.msg} (line {e.lineno})")
+        if old == new:
+            probs.append("'new' is identical to 'old'")
+    try:
+        tree = ast.parse(test)
+        if not any(isinstance(x, ast.FunctionDef) and x.name.startswith("test_") for x in ast.walk(tree)):
+            probs.append("repro_test defines no test_ function")
+    except SyntaxError as e:
+        probs.append(f"repro_test is not valid Python: {e.msg} (line {e.lineno})")
+    if len((p.get("hypothesis") or "").split()) > 60:
+        probs.append("hypothesis must be one sentence")
+    return probs
 
 
 class AzureLLM(ClaudeLLM):

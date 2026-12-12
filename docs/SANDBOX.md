@@ -272,8 +272,8 @@ it is a fragile definition of passing. **Fix:** require `passed == expected_coun
 - **No multi-file bug** and no bug in the integration between modules.
 - **The deploy clue is unambiguous.** Only one dashboard deploy exists. A noisier history (an
   unrelated recent deploy) would test whether the agent treats "recent deploy" as a correlation and not a cause.
-- **Encoding defect in eval output:** `evals/results/RESULTS.md` shows `bugâ†’bug` (UTF-8 written
-  with the Windows default encoding). Cosmetic, but it is in a reviewed artifact.
+- **Encoding defect in eval output (fixed):** `evals/run_evals.py` contained a double-encoded arrow,
+  so `RESULTS.md` showed `bugâ†’bug`. It now writes ASCII `->`.
 
 ## 8. Recommendations
 

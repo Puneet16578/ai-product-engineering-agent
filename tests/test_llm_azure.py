@@ -100,3 +100,54 @@ def test_extraction_skips_the_call_for_dont_know(platform):
     llm = azure(platform, {})
     llm.extract_facts("I don't know", TODAY, "C1")
     assert llm.http.calls == []
+
+
+# ---- patch proposals are checked before they cost a fix attempt -------------------------------
+SRC = "def f(x):\n    return x[:10]\n"
+GOOD_TEST = "from collections_app import dashboard\n\n\ndef test_x():\n    assert True\n"
+
+
+def test_well_formed_patch_passes():
+    from app.llm import patch_problems
+    assert patch_problems(SRC, {"hypothesis": "Use the IST date.", "old": "    return x[:10]",
+                                "new": "    return x[:7]", "repro_test": GOOD_TEST}) == []
+
+
+def test_placeholder_patch_seen_live_is_rejected():
+    from app.llm import patch_problems
+    probs = patch_problems(SRC, {"hypothesis": "We must produce as reply separate sections...", "old": "..., ",
+                                 "new": "... and a pytest file.", "repro_test": GOOD_TEST})
+    assert any("exactly once" in x for x in probs)
+
+
+def test_patch_that_breaks_syntax_or_has_no_test_is_rejected():
+    from app.llm import patch_problems
+    probs = patch_problems(SRC, {"hypothesis": "h", "old": "    return x[:10]", "new": "    return x[:10",
+                                 "repro_test": "print('no tests here')"})
+    assert any("not valid Python" in x for x in probs) and any("no test_" in x for x in probs)
+
+
+def test_malformed_proposal_gets_one_free_re_ask(platform, monkeypatch):
+    """The platform re-asks once with the problems listed, and only a valid proposal becomes a candidate."""
+    from app import platform as plat
+    calls = []
+    good = {"hypothesis": "fix", "old": "    return ts[:10]",
+            "new": "    return parse_ts(ts).astimezone(IST).date().isoformat()", "repro_test": GOOD_TEST}
+    bad = {"hypothesis": "x", "old": "..., ", "new": "...", "repro_test": GOOD_TEST}
+
+    class FakeLLM(plat.ClaudeLLM):
+        def __init__(self):
+            pass
+
+        def propose_patch(self, cid, src, cause, failure):
+            calls.append(failure)
+            return bad if len(calls) == 1 else good
+    platform.llm = FakeLLM()
+    cid = platform.store.create_case("t", "priya", "requester", "team_a", plat._initial_state(), "intake")
+    case = platform.store.get_case(cid)
+    case["state"]["confirmed_cause"] = {"label": "tz"}
+    from app.tools import workspace_prepare
+    workspace_prepare(platform.settings, cid)
+    cand, repro = platform._next_candidate(case, None, set())
+    assert cand["edits"][0]["old"] == "    return ts[:10]" and len(calls) == 2
+    assert "exactly once" in calls[1]                       # the re-ask carried the specific problem

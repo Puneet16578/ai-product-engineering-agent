@@ -13,7 +13,10 @@ Stated plainly, so reviewers do not have to discover them.
   `evals/results/` are for offline mode. Two failure modes seen live and now guarded: the small model
   invented facts to fill slots (LLM facts must now be grounded in the user's words), and its evidence
   re-tagging disagreed with itself and overrode a measured fingerprint (it now runs only when the
-  code-computed evidence is not decisive).
+  code-computed evidence is not decisive). With the playbooks disabled, gpt-oss-120b wrote correct fixes
+  for both seeded bugs (repro fails on base, passes with the fix, hidden tests pass), but in a separate
+  call it returned a placeholder patch; proposals are now checked (verbatim `old`, valid Python, a
+  `test_` function) and re-asked once before they cost a fix attempt.
 - The eval suite is small (21 cases) and was written by the same author as the system, so the
   near-perfect scores show that the designed behaviour works, not that it generalises. The
   ablations and the unseen cases are the more honest signal.

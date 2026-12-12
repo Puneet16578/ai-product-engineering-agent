@@ -23,7 +23,7 @@ from . import knowledge as kb
 from .config import SANDBOX_SRC, Settings
 from .db import Store, new_id, now
 from .gateway import ToolGateway
-from .llm import ClaudeLLM, make_llm
+from .llm import ClaudeLLM, make_llm, patch_problems
 from .policy import load_policy, load_rbac
 from .tools import (merge_pr_to_deployed, reset_deployed, workspace_diff, workspace_prepare,
                     workspace_reset_file)
@@ -1020,11 +1020,20 @@ class Platform:
             st = case["state"]
             src = (self.settings.workspaces / case["id"] / "collections_app" / "dashboard.py").read_text(encoding="utf-8")
             last = st["fix"]["attempts"][-1] if st["fix"]["attempts"] else None
-            try:
-                p = self.llm.propose_patch(case["id"], src, st["confirmed_cause"]["label"], json.dumps(last, default=str) if last else None)
-                return {"hypothesis": p["hypothesis"], "edits": [{"path": "collections_app/dashboard.py", "old": p["old"], "new": p["new"]}]}, p["repro_test"]
-            except Exception as e:
-                self.store.event(case["id"], "fixer", "llm_patch_failed", {"error": str(e)[:200]})
+            feedback = json.dumps({k: v for k, v in last.items() if k != "edits"}, default=str) if last else None
+            for _ in range(2):      # one free re-ask on a malformed proposal, before it costs a fix attempt
+                try:
+                    p = self.llm.propose_patch(case["id"], src, st["confirmed_cause"]["label"], feedback)
+                except Exception as e:
+                    self.store.event(case["id"], "fixer", "llm_patch_failed", {"error": str(e)[:200]})
+                    return None, None
+                probs = patch_problems(src, p)
+                if not probs:
+                    hyp = " ".join(p["hypothesis"].split())[:200]
+                    return {"hypothesis": f"LLM: {hyp}",
+                            "edits": [{"path": "collections_app/dashboard.py", "old": p["old"], "new": p["new"]}]}, p["repro_test"]
+                self.store.event(case["id"], "fixer", "llm_patch_malformed", {"problems": probs})
+                feedback = json.dumps({"previous_proposal_rejected_before_testing": probs})
         return None, None
 
     def _refute(self, case, attempt):
@@ -1499,8 +1508,12 @@ class Platform:
         shares, causes = clf.score(st, self.policy.classification.get("weights", {}))
         calls = self.store.all("SELECT tool, args, outcome, summary FROM tool_calls WHERE case_id=? ORDER BY seq", (case["id"],))
         deploy = next((f["value"] for f in st["facts"] if f["key"] == "recent_deploy"), None)
+        told = [f for f in st["facts"] if f["source"].startswith("user:") and not f.get("superseded_by")]
         lines = [f"# Escalation report - {case['id']}", "", f"Requester: {case['requester']}  Severity: {case['severity']}",
-                 "", "## Bug statement", json.dumps(st.get("bug_statement"), indent=2), "", "## Hypotheses (ranked)"]
+                 "", "## What the requester reported", f"> {st.get('original_text', '')}"]
+        lines += [f"- {f['key']}: {f['value']}" for f in told] or ["- (no further details given)"]
+        lines += [f"- asked: {a['question']} -> {a.get('answer') or '(no answer)'}" for a in st["asked"]]
+        lines += ["", "## Bug statement", json.dumps(st.get("bug_statement"), indent=2), "", "## Hypotheses (ranked)"]
         for c in causes:
             ev = [t for t in st["tags"] if t["target"] == c["id"]]
             lines.append(f"- {c['label']} (score {c['score']})")
@@ -1517,8 +1530,21 @@ class Platform:
         self.store.notify(case["id"], "escalation", f"Case {case['id']} escalated with full investigation: {path.name}", to_role="engineer")
         self._add_commitment(case, "delivery", "engineer takeover", "engineer", 4)
         self.store.event(case["id"], "supervisor", "escalated", {"report": str(path)})
-        self._wait(case, {"kind": "takeover"}, "I couldn't resolve this within my limits, so I've handed it to an engineer with "
-                                               "everything I found (hypotheses, evidence, attempts, failing tests). I'll keep you updated.")
+        # Say what is actually being handed over (not "hypotheses, attempts" when there were none).
+        if not kb.EVALUATORS.get(st["component"] or ""):
+            why = "I don't have an investigation playbook for this part of the system"
+        elif st["fix"]["attempts"]:
+            why = f"my {len(st['fix']['attempts'])} fix attempt(s) did not pass the tests"
+        else:
+            why = "the evidence did not point to a single cause"
+        handed = [self._fact_phrase(f["key"], f["value"]) for f in told if f["key"] in self.SUMMARY_KEYS]
+        parts = (["what you told me (" + "; ".join(handed) + ")"] if handed else ["your report"])
+        if any(c["score"] for c in causes):
+            parts.append("the ranked hypotheses and evidence")
+        if st["fix"]["attempts"]:
+            parts.append("the fix attempts and failing tests")
+        self._wait(case, {"kind": "takeover"}, f"I couldn't resolve this myself: {why}. I've handed it to an engineer with "
+                                               + ", ".join(parts) + ". I'll keep you updated.")
 
     def extend_budget(self, cid: str, user: str) -> dict:
         u = self.user(user)

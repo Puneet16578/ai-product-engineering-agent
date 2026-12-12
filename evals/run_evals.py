@@ -273,7 +273,7 @@ def write_markdown(report):
     lines += ["", "## Per-case results (full system)", "", "| case | scenario | type | cause | stage | Qs | PR | hidden | result | failed checks |",
               "|---|---|---|---|---|---|---|---|---|---|"]
     for r in v["full"]["cases"]:
-        lines.append(f"| {r['id']} | {r['scenario'] or ''} | {r['initial_type']}â†’{r['final_type']} | {r['cause']} | {r['stage']} | "
+        lines.append(f"| {r['id']} | {r['scenario'] or ''} | {r['initial_type']}->{r['final_type']} | {r['cause']} | {r['stage']} | "
                      f"{r['questions']} | {r['pr']} | {r.get('hidden_pass', '')} | {'PASS' if r['passed'] else 'FAIL'} | "
                      + ", ".join(k for k, x in r["checks"].items() if not x) + " |")
     (RESULTS / "RESULTS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
