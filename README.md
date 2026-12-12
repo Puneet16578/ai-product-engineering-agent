@@ -25,6 +25,8 @@ Follow-ups, reminders, escalations, reopening and an auditable event log run aro
 
 ## Live demo (Streamlit)
 
+**Try it: https://ai-engineering-agent-demo.streamlit.app/**
+
 `streamlit_app.py` is a Streamlit front end for the same agent, made for hosting on Streamlit
 Community Cloud: `streamlit run streamlit_app.py`. It runs the offline reasoner (no API keys, no
 model cost), gives each visitor a private fresh sandbox, and has the five demo scenarios one click
