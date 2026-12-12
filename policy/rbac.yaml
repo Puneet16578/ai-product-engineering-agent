@@ -1,0 +1,66 @@
+# Roles, users and tool permissions. The tool gateway (app/gateway.py) is the
+# only component that reads this. Prompts never decide permissions.
+
+roles:
+  requester:     {can: [raise_case, answer, confirm_resolution]}
+  team_lead:     {can: [raise_case, answer, confirm_resolution, approve_priority, approve_config_team]}
+  product_owner: {can: [raise_case, answer, approve_prd, resolve_conflict]}
+  engineer:      {can: [raise_case, answer, review_pr, merge_pr, take_escalation, approve_config]}
+  compliance:    {can: [raise_case, answer, approve_regulatory, resolve_conflict, approve_prd]}
+  admin:         {can: [all]}
+
+# Which human role satisfies an approval role named in workflow.yaml
+approval_roles:
+  config_owner:  [engineer, team_lead, compliance, admin]   # refined per key via config.owner_role
+  product_owner: [product_owner, admin]
+
+users:
+  priya:   {role: requester,     team: team_a, display: "Priya (Ops, team A)"}
+  rahul:   {role: requester,     team: team_b, display: "Rahul (Ops, team B)"}
+  meera:   {role: team_lead,     team: team_b, display: "Meera (Team lead, B)"}
+  arjun:   {role: product_owner, team: product, display: "Arjun (Product owner)"}
+  dev:     {role: engineer,      team: eng,    display: "Dev (Engineer)"}
+  kavya:   {role: compliance,    team: compliance, display: "Kavya (Compliance)"}
+  ops_head: {role: requester,    team: ops,    display: "Ops head"}
+  admin:   {role: admin,         team: eng,    display: "Admin"}
+
+# Risk classes: R0 read internal, R1 read systems, R2 write sandbox,
+# R3 communicate, R4 change shared state (approval), R5 production (never AI).
+tools:
+  case_read:          {risk: R0}
+  knowledge_search:   {risk: R0}
+  similar_cases:      {risk: R0}
+  search_logs:        {risk: R1}
+  query_db:           {risk: R1}
+  read_config:        {risk: R1}
+  read_rules:         {risk: R1}
+  deploy_history:     {risk: R1}
+  job_runs:           {risk: R1}
+  code_search:        {risk: R1}
+  call_sandbox_api:   {risk: R1}
+  agent_activity:     {risk: R1}
+  workspace_write:    {risk: R2}
+  run_tests:          {risk: R2}
+  open_pr:            {risk: R3}
+  send_message:       {risk: R3}
+  create_ticket:      {risk: R3}
+  apply_config_staging: {risk: R4}
+  deploy_production:  {risk: R5}
+  write_production_db: {risk: R5}
+
+agents:
+  intake:       [case_read, knowledge_search, similar_cases, search_logs, deploy_history, read_config]
+  investigator: [case_read, knowledge_search, similar_cases, search_logs, query_db, read_config, read_rules,
+                 deploy_history, job_runs, code_search, call_sandbox_api]
+  fixer:        [case_read, code_search, workspace_write, run_tests, open_pr]
+  pm:           [case_read, knowledge_search, similar_cases, agent_activity, code_search, create_ticket, send_message]
+  follow_up:    [case_read, send_message, call_sandbox_api, query_db]
+  supervisor:   [case_read, send_message]
+
+# Patches may only touch application source. Tests, CI, Docker and hidden tests are blocked.
+patch_allowlist: ["collections_app/"]
+patch_blocklist: ["tests/", "hidden_tests/", "Dockerfile", ".github/", "conftest.py", "requirements"]
+
+masking:
+  fields: [customer_phone]
+  unmasked_roles: [compliance, admin]

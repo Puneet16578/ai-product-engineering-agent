@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn>=0.27
+pydantic>=2.5
+pyyaml>=6.0
+pytest>=8.0
+httpx>=0.27
+# Optional: enables LLM mode (LLM_MODE=anthropic, needs ANTHROPIC_API_KEY or `ant auth login`)
+anthropic>=0.40

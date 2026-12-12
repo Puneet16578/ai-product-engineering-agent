@@ -1,0 +1,62 @@
+﻿# Workflow policy: the ONLY place stages, legal transitions, guards, budgets
+# and approval gates are defined. The graph builder (app/policy.py) validates
+# this file at startup: unknown guard, unreachable stage, or an agent stage
+# without a budget stops the service with a clear error.
+#
+# Inside a stage the agent (LLM or offline reasoner) decides freely what to do.
+# Between stages, code enforces these transitions. Going BACK is allowed on
+# purpose (investigate -> classify, fix -> investigate, follow_up -> investigate).
+
+stages:
+  intake:        {agent: intake,       budget: {question_rounds: 5}}
+  classify:      {agent: supervisor}
+  investigate:   {agent: investigator, budget: {tool_calls: 12}}
+  fix:           {agent: fixer,        budget: {attempts: 3}}
+  open_pr:       {agent: fixer, single_shot: true}
+  config_change: {agent: investigator, single_shot: true}
+  explain:       {agent: supervisor}
+  prd:           {agent: pm,           budget: {question_rounds: 3}}
+  ticketing:     {agent: pm, single_shot: true}
+  duplicate:     {agent: supervisor}
+  follow_up:     {agent: follow_up}
+  escalated:     {terminal: false}
+  closed:        {terminal: true}
+
+start: intake
+
+transitions:
+  - {from: intake,        to: classify,      guard: gathering_complete}
+  - {from: classify,      to: duplicate,     guard: is_duplicate}
+  - {from: classify,      to: investigate,   guard: needs_investigation}
+  - {from: classify,      to: prd,           guard: is_product_request}
+  - {from: classify,      to: intake,        guard: classification_uncertain}
+  - {from: investigate,   to: classify,      guard: reclassify_needed}
+  - {from: investigate,   to: fix,           guard: has_confirmed_bug_cause}
+  - {from: investigate,   to: config_change, guard: has_confirmed_config_cause}
+  - {from: investigate,   to: explain,       guard: intended_behaviour_confirmed}
+  - {from: investigate,   to: escalated,     guard: investigation_budget_exhausted}
+  - {from: fix,           to: open_pr,       guard: [has_failing_repro_test, suite_green]}
+  - {from: fix,           to: investigate,   guard: failure_contradicts_cause}
+  - {from: fix,           to: escalated,     guard: fix_budget_exhausted}
+  - {from: open_pr,       to: follow_up,     guard: always}
+  - {from: config_change, to: follow_up,     approval: {role: config_owner, count: 1}}
+  - {from: explain,       to: follow_up,     guard: always}
+  - {from: prd,           to: ticketing,     approval: {role: product_owner, count: 1}}
+  - {from: ticketing,     to: follow_up,     guard: always}
+  - {from: duplicate,     to: follow_up,     guard: always}
+  - {from: follow_up,     to: closed,        guard: verified}
+  - {from: follow_up,     to: investigate,   guard: verification_failed}
+  - {from: escalated,     to: investigate,   guard: human_extended_budget}
+
+# Severity drives notification and reminder cadence.
+severity:
+  P0: {notify_owner_minutes: 0,   reminder_hours: 1}
+  P1: {notify_owner_minutes: 60,  reminder_hours: 4}
+  P2: {notify_owner_minutes: null, reminder_hours: 24}
+  P3: {notify_owner_minutes: null, reminder_hours: 72}
+
+classification:
+  weights: {strong: 3, weak: 1}
+  commit_share: 0.55
+  commit_margin: 0.20
+  consistency_runs: 3     # LLM mode only; offline tagger is deterministic
