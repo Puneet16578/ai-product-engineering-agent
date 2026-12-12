@@ -46,3 +46,12 @@ Stated plainly, so reviewers do not have to discover them.
   terms (for example "no PII in exports" against "full phone numbers") needs the LLM tagger to map
   the statement onto the field.
 - There are no notification channels beyond the in-app outbox (no email or Slack).
+
+## Request classification (bug / feature / enhancement / config / duplicate)
+
+Probed with 56 phrasings outside the eval set (`tests/test_classification.py` pins the rules found).
+On the last set, written after the fixes and run once without tuning: offline 14/16, Azure 15/16.
+The remaining miss is a report of a dashboard gap the sandbox data does not show; the agent says the
+measured figures disagree and files it as an expectation mismatch rather than a bug. Offline mode
+relies on wording cues, so phrasings outside the cue list fall back to asking how to route the
+request; in Azure mode one grounded model vote (weak, must quote the request) covers those.

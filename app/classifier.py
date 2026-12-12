@@ -7,6 +7,7 @@ are reproducible, auditable and can be calibrated on the eval set.
 from __future__ import annotations
 
 import math
+import re
 
 TYPES = ["bug", "config", "feature", "enhancement"]
 TYPE_LABEL = {"bug": "Bug", "config": "Configuration / operational issue", "feature": "New feature",
@@ -14,16 +15,43 @@ TYPE_LABEL = {"bug": "Bug", "config": "Configuration / operational issue", "feat
 
 TEXT_CUES = {
     "bug": ["not working", "incorrect", "wrong", "broken", "error", "not matching", "fix", "not allowing",
-            "not receiving", "failing", "crash", "mismatch", "showing incorrect"],
-    "config": ["slow", "not receiving", "delayed", "not sent"],
-    "feature": ["we need", "need an option", "add ", "would like", "new feature", "option to", "need ai"],
-    "enhancement": ["improve", "better", "enhance", "faster", "more efficient"],
+            "not receiving", "failing", "crash", "mismatch", "showing incorrect", "stopped working", "no longer",
+            "used to", "went off", "keeps spinning", "stuck", "not loading", "won't load", "after the release",
+            "after the update", "since the deploy"],
+    "config": ["slow", "not receiving", "delayed", "not sent", "pacing", "change the", "set the", "extend the"],
+    "feature": ["we need", "need an option", "add a ", "add an ", "add the ", "please add", "would like", "need a feature", "new feature", "option to", "need ai",
+                "we want", "be able to", "can we get", "can we have", "build ", "would be great", "would be nice",
+                "ability to", "support for", "integrate", "we should have", "is it possible", "a way for",
+                "i'd like", "could we"],
+    "enhancement": ["improve", "better", "enhance", "faster", "more efficient", "also include", "as well",
+                    "not just", "should also", "instead of", "show more", "make the", "add a column", "include the",
+                    "in addition", "additionally", "also show"],
 }
+
+
+def is_request(text: str) -> bool:
+    """Asks for something new or changed and reports no malfunction. Such a request must not be
+    run through bug evaluators: the sandbox data has real bugs, and finding one would turn
+    "can the dashboard show a weekly view?" into a bug report."""
+    t = text.lower()
+    has = lambda typ: any(c in t for c in TEXT_CUES[typ])
+    return (has("feature") or has("enhancement")) and not has("bug") and not MALFUNCTION.search(t)
+
+
+# A negated action verb describes a malfunction even without a listed cue ("links are not opening",
+# "app won't load", "can't log in"). Narrow verb list, so "we don't have this" is not caught.
+MALFUNCTION = re.compile(r"\b(not|never|isn't|aren't|doesn't|don't|won't|can't|cannot|couldn't|unable to)\s+"
+                         r"(be\s+)?(open|load|work|show|display|send|sav|connect|log|print|start|reach|receiv|appear|"
+                         r"updat|sync|download|upload|submit|refresh|respond|ring|go through|get through)\w*")
 
 
 def text_tags(text: str) -> list[dict]:
     t = text.lower()
     tags = []
+    m = MALFUNCTION.search(t)
+    if m and not any(c in t for c in TEXT_CUES["bug"]):
+        tags.append({"target": "bug", "kind": "type", "dir": 1, "strength": "weak",
+                     "text": f"request describes a malfunction ('{m.group(0)}')", "source": "user"})
     for typ, cues in TEXT_CUES.items():
         for cue in cues:
             if cue in t:

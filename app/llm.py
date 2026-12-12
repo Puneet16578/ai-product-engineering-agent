@@ -56,6 +56,9 @@ def _pick(t: str, matches: list) -> "re.Match | None":
 class OfflineReasoner:
     name = "offline"
 
+    def classify_request(self, text: str, case_id: str | None = None) -> dict | None:
+        return None          # offline: request type comes from wording cues and tool evidence only
+
     def extract_facts(self, text: str, today: str, case_id: str | None = None) -> dict:
         t = text.lower()
         f: dict = {}
@@ -132,6 +135,12 @@ class OfflineReasoner:
                 f["browser"] = b
         if "revers" in t:
             f["mentions_reversal"] = True
+        if re.search(r"\b(used to work|stopped|no longer|worked before|was working|broke|broken|was fine)\b", t):
+            f["nature"] = "broken"
+        elif re.search(r"\b(already (have|exists?)|existing|change (to|how)|tweak|extend|also|in addition)\b", t):
+            f["nature"] = "change_existing"
+        elif re.search(r"\b(new|never had|don'?t have|doesn'?t exist|not available|from scratch|brand new)\b", t):
+            f["nature"] = "new"
         if "ai" in re.findall(r"\b\w+\b", t):
             f["proposed_solution"] = "use AI"
         if not [k for k in f if not k.startswith("_")] and (t.rstrip().endswith("?") or CLARIFY.search(t)):
@@ -230,6 +239,29 @@ class ClaudeLLM:
             return v.lower() not in ("dashboard", "the dashboard") and all(w in t for w in words)
         return sum(w in t for w in words) / len(words) >= 0.6   # since / symptom: mostly the user's words
 
+    def classify_request(self, text: str, case_id: str | None = None) -> dict | None:
+        """One cheap vote on the request type. Accepted only if the quote is really in the text."""
+        schema = {"type": "object", "additionalProperties": False, "required": ["type", "malfunction_reported", "quote"],
+                  "properties": {"type": {"type": "string", "enum": ["bug", "feature", "enhancement", "config"]},
+                                 "malfunction_reported": {"type": "boolean"}, "quote": {"type": "string"}}}
+        try:
+            r = self._json(case_id, "classify_request", self.settings.model_small,
+                           "Classify a support request for a debt-collections platform. bug = something that exists "
+                           "behaves wrongly or used to work; config = an operational setting, rule, key or capacity "
+                           "issue, or a request to change a setting; enhancement = a change to a feature that already "
+                           "exists (dashboard, CSV export/reports, WhatsApp reminders, dialer, agent activity); "
+                           "feature = a capability that does not exist. malfunction_reported = the text says something "
+                           "is currently wrong. quote = the exact words from the request that decide it.",
+                           text, schema)
+        except Exception:
+            return None
+        q = " ".join((r.get("quote") or "").lower().split())
+        if not q or q not in " ".join(text.lower().split()):
+            if self.store:
+                self.store.event(case_id, "llm", "llm_type_vote_rejected", {"vote": r, "reason": "quote not in text"})
+            return None
+        return r
+
     def tag_evidence(self, case_id, causes: list[dict], observations: list[str]) -> list[dict]:
         schema = {"type": "object", "additionalProperties": False, "required": ["tags"],
                   "properties": {"tags": {"type": "array", "items": {
@@ -309,7 +341,7 @@ class AzureLLM(ClaudeLLM):
     """
     name = "azure"
     # Output caps per purpose: small for extraction/phrasing, room for reasoning on patches.
-    MAX_TOKENS = {"extract_facts": 300, "phrase_question": 200, "tag_evidence": 1200, "propose_patch": 8000}
+    MAX_TOKENS = {"classify_request": 120, "extract_facts": 300, "phrase_question": 200, "tag_evidence": 1200, "propose_patch": 8000}
     REASONING = ("gpt-oss", "o3", "o4", "gpt-5")
 
     def __init__(self, settings, store: Store):

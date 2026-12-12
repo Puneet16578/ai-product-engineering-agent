@@ -25,7 +25,8 @@ COMPONENTS = {
     "dialer": ["dialer", "call customers", "calling", "call after", "calls", "7 pm", "7pm"],
     "notifier": ["whatsapp", "message", "sms", "notification", "template"],
     "reports": ["report", "export", "download", "csv"],
-    "productivity": ["productivity", "agent performance", "efficiency", "agents productive"],
+    "productivity": ["productivity", "agent performance", "efficiency", "agents productive", "agent activity",
+                     "activity screen", "idle time"],
 }
 
 # Existing capabilities (product documentation) - used to separate feature vs enhancement.
@@ -36,6 +37,12 @@ CAPABILITIES = [
      "keywords": ["activity", "talk time", "idle", "wrap"]},
     {"id": "CAP-dialer-window", "component": "dialer", "title": "Calling window enforcement from config",
      "keywords": ["calling window", "call hours"]},
+    {"id": "CAP-dashboard", "component": "dashboard", "title": "Collections dashboard (daily and monthly totals)",
+     "keywords": ["dashboard", "collection total", "daily total", "monthly total"]},
+    {"id": "CAP-whatsapp", "component": "notifier", "title": "WhatsApp payment reminders from approved templates",
+     "keywords": ["whatsapp", "template"]},
+    {"id": "CAP-dialer-pacing", "component": "dialer", "title": "Predictive dialer with per-team pacing ratio",
+     "keywords": ["pacing ratio", "dialing ratio"]},
 ]
 
 CAUSES = {
@@ -68,7 +75,12 @@ CAUSES = {
 }
 
 SYMPTOM_FILTER = {  # cheap first pass: which causes are plausible for the symptom words
-    "dialer": {"slow": ["pacing_low"], "_default": ["calling_window_rule", "team_window_misconfigured", "code_ignores_config"]},
+    # Keys are regexes. A dialer symptom about neither timing nor pacing (e.g. "hangs up after 10 seconds")
+    # gets no catalogued cause and takes the generic path, instead of being forced into the calling window.
+    "dialer": {r"\b\d{1,2}\s*(pm|am)\b|o'clock|calling window|call(ing)? hours|after hours|evening|night":
+               ["calling_window_rule", "team_window_misconfigured", "code_ignores_config"],
+               r"slow|pacing|waiting|idle|between calls": ["pacing_low"],
+               "_default": []},
 }
 
 UNKNOWNS = {
@@ -159,6 +171,27 @@ def compose_question(u: dict, facts: dict) -> str:
 ABSOLUTES = re.compile(r"\b(always|every ?day|every ?time|everyone|everybody|never works|all the time|nothing works|completely broken|for everyone)\b")
 
 
+# Duplicate matching compares normalised concepts, not surface words: "not receiving WhatsApp
+# messages" and "WhatsApp reminders are not reaching customers" are the same report.
+_SYN = {"reach": "receiv", "get": "receiv", "arriv": "receiv", "deliver": "receiv", "come": "receiv",
+        "reminder": "messag", "sms": "messag", "notification": "messag", "total": "number", "figur": "number",
+        "amount": "number", "incorrect": "wrong", "off": "wrong", "low": "wrong", "high": "wrong", "inflat": "wrong",
+        "short": "wrong", "mismatch": "wrong", "broken": "wrong", "fail": "wrong", "customer": "custom",
+        "client": "custom", "agent": "agent", "call": "call", "dial": "call"}
+_STOP = {"the", "are", "our", "for", "and", "with", "that", "this", "looks", "look", "seem", "seems", "showing", "show",
+         "shows", "very", "too", "please", "is", "was", "its", "it's", "has", "have", "been", "some", "any", "all"}
+
+
+def concepts(text: str) -> set:
+    out = set()
+    for w in re.findall(r"[a-z']+", text.lower()):
+        if len(w) < 3 or w in _STOP:
+            continue
+        stem = re.sub(r"(ing|ed|es|s)$", "", w) if len(w) > 4 else w
+        out.add(_SYN.get(stem, _SYN.get(w, stem)))
+    return out
+
+
 def detect_component(text: str) -> str | None:
     t = text.lower()
     best, score = None, 0
@@ -169,6 +202,12 @@ def detect_component(text: str) -> str | None:
     return best
 
 
+def symptom_match(component: str | None, text: str) -> bool:
+    """The text names a specific catalogued symptom of this component (e.g. dialer 'waiting between calls')."""
+    filt = SYMPTOM_FILTER.get(component or "") or {}
+    return any(k != "_default" and re.search(k, text.lower()) for k in filt)
+
+
 def causes_for(component: str | None, text: str) -> list[dict]:
     all_c = CAUSES.get(component or "", [])
     filt = SYMPTOM_FILTER.get(component or "")
@@ -177,9 +216,9 @@ def causes_for(component: str | None, text: str) -> list[dict]:
     t = text.lower()
     ids = None
     for word, cids in filt.items():
-        if word != "_default" and word in t:
+        if word != "_default" and re.search(word, t):
             ids = cids
-    ids = ids or filt["_default"]
+    ids = filt["_default"] if ids is None else ids
     return [dict(c, score=0) for c in all_c if c["id"] in ids]
 
 

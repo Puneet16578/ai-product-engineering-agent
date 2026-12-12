@@ -112,14 +112,14 @@ class Platform:
         return {"results": [dict(r, score=s) for s, r in scored[:5]]}
 
     def _similar(self, case, text, component) -> dict:
-        words = set(re.findall(r"[a-z]{4,}", text.lower()))
+        words = kb.concepts(text)
         out = []
         for r in self.store.all("SELECT id, title, state, status, stage, relation FROM cases WHERE id != ?",
                                 (case["id"] if case else "",)):
             st = json.loads(r["state"])
             if component and st.get("component") != component:
                 continue
-            other = set(re.findall(r"[a-z]{4,}", (st.get("original_text") or r["title"]).lower()))
+            other = kb.concepts(st.get("original_text") or r["title"])
             if not words or not other:
                 continue
             j = len(words & other) / len(words | other)
@@ -245,6 +245,8 @@ class Platform:
         for k, v in facts.items():
             if not k.startswith("_"):
                 self._add_fact(case, k, v, f"user:{user}", text=f"{user}: {text}")
+        if pending.get("kind") == "question" and "nature" in pending.get("unknowns", []) and facts.get("nature"):
+            self._nature_tag(case, facts["nature"], "strong", text)
         if pending.get("kind") == "question":
             for uid in pending.get("unknowns", []):
                 rec = self._asked_rec(st, uid)
@@ -512,9 +514,19 @@ class Platform:
                     self._add_fact(case, k, v, f"user:{case['requester']}", text=text)
             comp = kb.detect_component(text)
             st["component"] = comp
-            st["causes"] = kb.causes_for(comp, text)
+            vote = self.llm.classify_request(text, case_id=case["id"])
+            asks = (vote and vote["type"] in ("feature", "enhancement") and not vote["malfunction_reported"]
+                    and not kb.symptom_match(comp, text) and not clf.MALFUNCTION.search(text.lower()))
+            st["causes"] = [] if (clf.is_request(text) or asks) else kb.causes_for(comp, text)
             self._add_tags(case, clf.text_tags(text))
-            self._capability_check(case, text)
+            self._capability_check(case, text)      # triggered by the request's own wording only
+            if vote and vote["type"] in ("feature", "enhancement") and kb.symptom_match(comp, text):
+                self.store.event(case["id"], "intake", "llm_type_vote_ignored",
+                                 {"vote": vote["type"], "reason": "text names a catalogued symptom of " + comp})
+                vote = None
+            if vote:   # weak, like one wording cue: product docs and measured evidence outweigh it
+                self._add_tags(case, [{"target": vote["type"], "kind": "type", "dir": 1, "strength": "weak",
+                                       "text": f"model reading of the request: '{vote['quote'][:100]}'", "source": "llm"}])
             self._duplicate_check(case, text)
             case["severity"] = self._severity(case)
             self.store.event(case["id"], "intake", "intake_started",
@@ -614,9 +626,21 @@ class Platform:
     @staticmethod
     def _nature_unknown():
         return {"id": "nature", "fact": "nature", "required": False, "ask": "user",
-                "question": "Is this something that used to work and now behaves differently, or a capability you need that does not exist yet?",
+                "question": "To route this correctly: is it (a) something that used to work and is now broken, "
+                            "(b) a change to something you already have, or (c) a capability you don't have yet?",
+                "why": "a broken feature goes to investigation, a change or new capability goes to product planning",
+                "example": "e.g. 'it used to work until last week' or 'we don't have this today'",
                 "predicted": [{"answer": "used to work", "tags": [("__type_bug", 1, "strong")]},
+                              {"answer": "change existing", "tags": [("__type_enhancement", 1, "strong")]},
                               {"answer": "new capability", "tags": [("__type_feature", 1, "strong")]}]}
+
+    NATURE_TYPE = {"broken": "bug", "change_existing": "enhancement", "new": "feature"}
+
+    def _nature_tag(self, case, nature, strength, text):
+        typ = self.NATURE_TYPE.get(nature)
+        if typ:
+            self._add_tags(case, [{"target": typ, "kind": "type", "dir": 1, "strength": strength,
+                                   "text": f"Requester: {text[:120]}", "source": "user"}])
 
     def _select_questions(self, case, stage: str) -> list[dict]:
         """Information-gap model: tools first, then ask only questions whose
@@ -626,9 +650,18 @@ class Platform:
         unknowns = list(kb.UNKNOWNS.get(st["component"] or "", []))
         if stage == "intake":
             unknowns = [u for u in unknowns if not u["id"].startswith("pm_")]
-            if not st["committed"] and case["top_type"] not in ("bug", "config") and not st["component"]:
+            # Four tied types mean "no evidence", not "bug" (the first type in the list used to win the
+            # tie, so "Can we get a mobile app?" was escalated as a bug). Ask how to route it first.
+            evidence = any(t["kind"] == "type" and t["dir"] > 0 for t in st["tags"]) or any(c["score"] > 0 for c in st["causes"])
+            if (not evidence and case["relation"] == "new" and not st["committed"]
+                    and not kb.EVALUATORS.get(st["component"] or "")):     # tools can decide those
+                nature_rec = self._asked_rec(st, "nature")
+                if nature_rec is None or nature_rec.get("resolved") is False:
+                    unknowns = [self._nature_unknown()]
+            elif not st["committed"] and case["top_type"] not in ("bug", "config") and not st["component"]:
                 unknowns.append(self._nature_unknown())
-            if case["top_type"] == "bug" and st["component"] not in kb.EVALUATORS and case["relation"] == "new":
+            if (case["top_type"] == "bug" and st["component"] not in kb.EVALUATORS and case["relation"] == "new"
+                    and unknowns != [self._nature_unknown()]):
                 unknowns += kb.UNKNOWNS["_generic"]   # no playbook: still gather what an engineer needs
         else:
             unknowns = [u for u in unknowns if u["id"].startswith("pm_")]
