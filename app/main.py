@@ -5,9 +5,9 @@ import json
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, field_validator
 
 from .platform import Platform, PlatformError
 
@@ -24,21 +24,44 @@ def P() -> Platform:
     return _platform
 
 
+def _status(e: PlatformError) -> int:
+    msg = str(e)
+    if msg.startswith("unknown user"):
+        return 401
+    return 403 if "role" in msg or "only" in msg else 400
+
+
 def _do(fn, *a, **k):
     with _lock:
         try:
             return fn(*a, **k)
         except PlatformError as e:
-            raise HTTPException(403 if "role" in str(e) or "only" in str(e) else 400, str(e))
+            raise HTTPException(_status(e), str(e))
+
+
+@app.exception_handler(PlatformError)
+def _platform_error(request: Request, e: PlatformError):
+    # Endpoints that call the platform outside _do (e.g. P().user in /api/approvals) used to
+    # turn an unknown X-User into a 500.
+    return JSONResponse({"detail": str(e)}, status_code=_status(e))
+
+
+def _not_blank(v: str) -> str:
+    v = v.strip()
+    if not v:
+        raise ValueError("must not be blank")
+    return v
 
 
 class Text(BaseModel):
     text: str
+    _nb = field_validator("text")(_not_blank)
 
 
 class Override(BaseModel):
     type: str
     reason: str
+    _nb = field_validator("reason")(_not_blank)
 
 
 class Decision(BaseModel):
@@ -48,6 +71,7 @@ class Decision(BaseModel):
 
 class Requirement(BaseModel):
     statement: str
+    _nb = field_validator("statement")(_not_blank)
     field: str | None = None
     polarity: str | None = None
 

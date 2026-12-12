@@ -8,15 +8,17 @@
   :root { --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --ink:#1d2330; --muted:#667085; --accent:#2f6fde; --warn:#b54708; --ok:#067647; --bad:#b42318; }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color:var(--ink); background:var(--bg); }
-  header { display:flex; gap:12px; align-items:center; padding:10px 16px; background:#101828; color:#fff; }
-  header h1 { font-size:15px; margin:0; font-weight:600; flex:1; }
-  header select { padding:4px 6px; }
-  main { display:grid; grid-template-columns: 340px 1fr; gap:12px; padding:12px; height: calc(100vh - 48px); }
-  .col { overflow:auto; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; background:#101828; color:#fff; flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0; font-weight:600; flex:1; min-width:200px; }
+  header select { padding:4px 6px; max-width:100%; }
+  main { display:grid; grid-template-columns: 340px minmax(0,1fr); gap:12px; padding:12px; height: calc(100vh - 48px); }
+  .col { overflow:auto; min-width:0; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:12px; }
   .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 8px; }
-  textarea, input { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  textarea, input, select.in { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
   button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:6px 10px; cursor:pointer; font:inherit; margin:4px 4px 0 0; }
+  button:disabled, body.busy button[data-act]:not([data-nav]) { opacity:.55; cursor:progress; }
+  button:focus-visible, .case:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button.sec { background:#eef2f7; color:var(--ink); }
   button.bad { background:var(--bad); }
   .case { padding:8px; border-radius:6px; cursor:pointer; border:1px solid transparent; }
@@ -25,135 +27,374 @@
   .pill.P0,.pill.P1 { background:#fee4e2; color:var(--bad); }
   .pill.waiting { background:#fef0c7; color:var(--warn); }
   .pill.closed { background:#dcfae6; color:var(--ok); }
-  .msg { padding:8px 10px; border-radius:8px; margin:6px 0; white-space:pre-wrap; }
+  .msgs { max-height:calc(100vh - 330px); min-height:120px; overflow:auto; }
+  .msg { padding:8px 10px; border-radius:8px; margin:6px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
   .msg.ai { background:#f0f5ff; } .msg.user { background:#f2f4f7; }
   .msg .who { font-size:11px; color:var(--muted); }
   .tabs button { background:#eef2f7; color:var(--ink); } .tabs button.on { background:var(--accent); color:#fff; }
+  .tablewrap { overflow-x:auto; }
   table { width:100%; border-collapse:collapse; font-size:12.5px; }
-  td, th { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:top; }
-  .bar { height:8px; background:var(--accent); border-radius:4px; }
+  td, th { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+  .bar { height:8px; background:var(--accent); border-radius:4px; max-width:100%; }
   .muted { color:var(--muted); font-size:12px; }
   .banner { background:#fef0c7; color:var(--warn); padding:8px; border-radius:6px; margin-bottom:8px; }
+  .banner.bad { background:#fee4e2; color:var(--bad); }
   .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .row input { flex:1; min-width:160px; }
+  .inline-form { margin-top:8px; padding:8px; border:1px solid var(--line); border-radius:6px; background:#fafbfc; }
+  .inline-form label { display:block; font-size:12px; color:var(--muted); margin-top:4px; }
   code { font-size:12px; }
+  #toasts { position:fixed; right:16px; bottom:16px; display:flex; flex-direction:column; gap:8px; z-index:10; max-width:min(420px, calc(100vw - 32px)); }
+  .toast { background:#101828; color:#fff; padding:10px 12px; border-radius:8px; box-shadow:0 4px 14px rgba(0,0,0,.2); cursor:pointer; }
+  .toast.bad { background:var(--bad); } .toast.ok { background:var(--ok); }
+  @media (max-width: 800px) {
+    main { grid-template-columns: 1fr; height:auto; }
+    .col { overflow:visible; }
+    .msgs { max-height:60vh; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>Autonomous AI Product &amp; Engineering Agent</h1>
   <span class="muted" id="mode" style="color:#cbd5e1"></span>
-  <label>Acting as <select id="user"></select></label>
+  <label>Acting as <select id="user" aria-label="Acting as user"></select></label>
 </header>
 <main>
   <div class="col">
     <div class="card">
       <h2>Describe a problem</h2>
-      <textarea id="newtext" rows="3" placeholder="e.g. The collection dashboard is showing incorrect numbers."></textarea>
-      <button onclick="createCase()">Submit</button>
-      <div class="muted" style="margin-top:6px">Try: "The system is not allowing agents to call customers after 7 PM. Please fix this." / "We need AI to improve agent productivity."</div>
+      <textarea id="newtext" rows="3" maxlength="4000" aria-label="Describe a problem" placeholder="e.g. The collection dashboard is showing incorrect numbers."></textarea>
+      <button data-act="submit-new">Submit</button>
+      <div class="muted" style="margin-top:6px">Ctrl+Enter to submit. Try: "The system is not allowing agents to call customers after 7 PM. Please fix this." / "We need AI to improve agent productivity."</div>
     </div>
     <div class="card"><h2>Approvals inbox</h2><div id="approvals" class="muted">-</div></div>
     <div class="card"><h2>Cases</h2><div id="cases"></div></div>
     <div class="card"><h2>Metrics</h2><div id="metrics" class="muted"></div>
-      <button class="sec" onclick="tick()">Run follow-up timer (+24h)</button></div>
+      <button class="sec" data-act="tick">Run follow-up timer (+24h)</button></div>
     <div class="card"><h2>Notifications (outbox)</h2><div id="outbox" class="muted"></div></div>
   </div>
-  <div class="col" id="detail"><div class="card muted">Select or create a case.</div></div>
+  <div class="col" id="detail"><div class="card muted">Loading…</div></div>
 </main>
+<div id="toasts" aria-live="polite"></div>
 <script>
-let USERS = {}, CUR = null, TAB = 'chat';
+'use strict';
+const TYPES = ['bug', 'config', 'feature', 'enhancement'];
+const COMPROMISE = 'Mask phone numbers by default; full numbers only for an authorised role, with access logged';
+const S = {
+  users: {}, cur: null, tab: 'chat', busy: 0,
+  caseSeq: 0, refreshSeq: 0,   // request tokens: stale responses are dropped
+  drafts: {},                  // unsent text survives re-renders and user switches
+  form: null,                  // open inline form: {kind:'override'} | {kind:'reject', id}
+  lastRender: { id: null, msgs: 0 },
+};
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-async function api(path, method='GET', body) {
-  const r = await fetch(path, {method, headers:{'Content-Type':'application/json','X-User':$('user').value}, body: body ? JSON.stringify(body) : undefined});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { alert(j.detail || r.statusText); throw new Error(j.detail); }
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clip = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + '…' : s; };   // cut before escaping
+const arr = x => Array.isArray(x) ? x : [];
+const hms = ts => String(ts ?? '').slice(11, 19);
+const table = inner => `<div class="tablewrap"><table>${inner}</table></div>`;
+
+function toast(text, kind = '') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind; el.textContent = text; el.title = 'Click to dismiss';
+  el.onclick = () => el.remove();
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), kind === 'bad' ? 9000 : 5000);
+}
+
+class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+function fmtDetail(d) {
+  if (!d) return '';
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d)) return d.map(x => `${arr(x.loc).filter(l => l !== 'body').join('.') || 'request'}: ${x.msg}`).join('; ');
+  return JSON.stringify(d);
+}
+async function api(path, method = 'GET', body) {
+  let r;
+  try {
+    r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-User': $('user').value || '' },
+                            body: body !== undefined ? JSON.stringify(body) : undefined });
+  } catch (e) { throw new ApiError('Cannot reach the server. Is it running?', 0); }
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new ApiError(fmtDetail(j && j.detail) || `${r.status} ${r.statusText}`, r.status);
   return j;
 }
-async function init() {
-  USERS = await api('/api/users');
-  $('user').innerHTML = Object.entries(USERS).map(([k,u]) => `<option value="${k}">${esc(u.display)} [${u.role}]</option>`).join('');
-  $('user').onchange = refresh;
-  const h = await api('/health'); $('mode').textContent = 'LLM: ' + h.llm_mode;
-  refresh();
+
+// One action at a time: blocks double clicks / double Enter, reports errors without blocking dialogs.
+async function run(fn) {
+  if (S.busy) return;
+  S.busy++; document.body.classList.add('busy');
+  try { await fn(); }
+  catch (e) { toast(e.message || String(e), 'bad'); }
+  finally { S.busy--; if (!S.busy) document.body.classList.remove('busy'); }
 }
+
+function saveDrafts(root = document) {
+  root.querySelectorAll('[data-draft]').forEach(el => { S.drafts[el.dataset.draft] = el.value; });
+}
+function restoreDrafts(root = document) {
+  root.querySelectorAll('[data-draft]').forEach(el => { if (S.drafts[el.dataset.draft] != null) el.value = S.drafts[el.dataset.draft]; });
+}
+
+async function init() {
+  try {
+    S.users = await api('/api/users') || {};
+    const saved = localStorage.getItem('actingUser');
+    $('user').innerHTML = Object.entries(S.users).map(([k, u]) =>
+      `<option value="${esc(k)}">${esc(u.display)} [${esc(u.role)}]</option>`).join('');
+    if (saved && S.users[saved]) $('user').value = saved;
+    const h = await api('/health');
+    $('mode').textContent = 'LLM: ' + (h.llm_mode || '?');
+    $('detail').innerHTML = '<div class="card muted">Select or create a case.</div>';
+    await refresh();
+  } catch (e) {
+    $('detail').innerHTML = `<div class="card"><div class="banner bad">Could not load the app: ${esc(e.message)}</div>
+      <button data-act="retry-init" data-nav>Retry</button></div>`;
+  }
+}
+
 async function refresh() {
-  const cs = await api('/api/cases');
-  $('cases').innerHTML = cs.map(c => `<div class="case ${CUR===c.id?'sel':''}" onclick="openCase('${c.id}')">
+  const my = ++S.refreshSeq;
+  const [cs, ap, m, ob] = await Promise.all([api('/api/cases'), api('/api/approvals'), api('/api/metrics'), api('/api/outbox')]);
+  if (my !== S.refreshSeq) return;   // a newer refresh started meanwhile
+  renderCases(arr(cs)); renderApprovals(arr(ap)); renderMetrics(m || {}); renderOutbox(arr(ob));
+  if (S.cur) await openCase(S.cur, true);
+}
+
+function renderCases(cs) {
+  $('cases').innerHTML = cs.map(c => `<div class="case ${S.cur === c.id ? 'sel' : ''}" role="button" tabindex="0" data-act="open-case" data-nav data-id="${esc(c.id)}">
      <div><b>${esc(c.title)}</b></div>
-     <span class="pill">${c.id}</span><span class="pill ${c.severity}">${c.severity}</span><span class="pill">${c.top_type||'-'}</span>
-     <span class="pill ${c.status}">${c.stage} / ${c.status}</span>${c.relation!=='new'?`<span class="pill">${c.relation} ${c.parent_id||''}</span>`:''}</div>`).join('') || '<span class="muted">none yet</span>';
-  const ap = await api('/api/approvals');
-  $('approvals').innerHTML = ap.map(a => `<div style="margin-bottom:8px"><b>${esc(a.kind)}</b> · ${a.case_id}<br>${esc(a.payload.summary)}
-     ${a.kind==='conflict' ? conflictView(a) : `<div class="row"><button onclick="decide('${a.id}',true)">Approve</button><button class="bad" onclick="decide('${a.id}',false)">Reject</button></div>`}</div>`).join('') || 'Nothing for this role.';
-  const m = await api('/api/metrics');
-  $('metrics').innerHTML = Object.entries(m).map(([k,v]) => `${k}: <b>${esc(typeof v==='object'?JSON.stringify(v):v)}</b>`).join('<br>');
-  const ob = await api('/api/outbox');
-  $('outbox').innerHTML = ob.slice(0,12).map(o => `<div>→ ${esc(o.to_user||o.to_role)} · <i>${o.kind}</i>: ${esc(o.text).slice(0,140)}</div>`).join('') || '-';
-  if (CUR) openCase(CUR, true);
+     <span class="pill">${esc(c.id)}</span><span class="pill ${esc(c.severity)}">${esc(c.severity)}</span><span class="pill">${esc(c.top_type || '-')}</span>
+     <span class="pill ${esc(c.status)}">${esc(c.stage)} / ${esc(c.status)}</span>${c.relation && c.relation !== 'new' ? `<span class="pill">${esc(c.relation)} ${esc(c.parent_id || '')}</span>` : ''}</div>`).join('')
+    || '<span class="muted">none yet</span>';
+}
+function markSelected() {
+  document.querySelectorAll('#cases .case').forEach(el => el.classList.toggle('sel', el.dataset.id === S.cur));
+}
+
+function renderApprovals(ap) {
+  saveDrafts($('approvals'));
+  $('approvals').innerHTML = ap.map(a => {
+    const p = a.payload || {};
+    let controls;
+    if (a.kind === 'conflict') controls = conflictView(a);
+    else if (S.form && S.form.kind === 'reject' && S.form.id === a.id) controls = `<div class="inline-form">
+        <label for="rejreason">Reason for rejection (required)</label>
+        <input id="rejreason" data-draft="reject:${esc(a.id)}" maxlength="500">
+        <div class="row"><button class="bad" data-act="reject-confirm" data-id="${esc(a.id)}">Confirm reject</button><button class="sec" data-act="form-cancel" data-nav>Cancel</button></div></div>`;
+    else controls = `<div class="row"><button data-act="approve" data-id="${esc(a.id)}">Approve</button><button class="bad" data-act="reject-start" data-nav data-id="${esc(a.id)}">Reject…</button></div>`;
+    return `<div style="margin-bottom:8px"><b>${esc(a.kind)}</b> · ${esc(a.case_id)}<br>${esc(p.summary)}${controls}</div>`;
+  }).join('') || 'Nothing for this role.';
+  restoreDrafts($('approvals'));
 }
 function conflictView(a) {
-  const p = a.payload;
-  return `<table>${p.positions.map(x => `<tr><td>${x.entry}</td><td>${esc(x.who)} (${x.role})</td><td>${esc(x.said)}</td></tr>`).join('')}</table>
-    <div class="muted">Options: ${p.options.map(esc).join(' | ')}</div>
-    <div class="row"><button onclick="resolve('${a.id}','compromise')">Compromise (opt 1)</button><button class="sec" onclick="resolve('${a.id}','keep_old')">Keep old</button><button class="sec" onclick="resolve('${a.id}','adopt_new')">Adopt new</button></div>`;
+  const p = a.payload || {};
+  return table(arr(p.positions).map(x => `<tr><td>${esc(x.entry)}</td><td>${esc(x.who)} (${esc(x.role)})</td><td>${esc(x.said)}</td></tr>`).join(''))
+    + `<div class="muted">Options: ${arr(p.options).map(esc).join(' | ')}</div>
+    <div class="row"><button data-act="conflict" data-id="${esc(a.id)}" data-d="compromise">Compromise (opt 1)</button><button class="sec" data-act="conflict" data-id="${esc(a.id)}" data-d="keep_old">Keep old</button><button class="sec" data-act="conflict" data-id="${esc(a.id)}" data-d="adopt_new">Adopt new</button></div>`;
 }
-async function createCase() { const t = $('newtext').value.trim(); if (!t) return; const r = await api('/api/cases','POST',{text:t}); $('newtext').value=''; CUR = r.case.id; refresh(); }
-async function decide(id, ok) { const reason = ok ? 'approved in inbox' : (prompt('Reason for rejection?') || ''); await api('/api/approvals/'+id,'POST',{approve:ok, reason}); refresh(); }
-async function resolve(id, d) { const stmt = d==='compromise' ? 'Mask phone numbers by default; full numbers only for an authorised role, with access logged' : null; await api('/api/conflicts/'+id,'POST',{decision:d, statement:stmt, reason:'decided in inbox'}); refresh(); }
-async function tick() { const r = await api('/api/followups/tick','POST',{advance_hours:24}); alert(r.length + ' follow-up action(s)'); refresh(); }
-async function act(path, body) { await api(`/api/cases/${CUR}/${path}`,'POST',body); refresh(); }
-async function send() { const t = $('reply').value.trim(); if (!t) return; await act('messages',{text:t}); }
-async function openCase(id, keepTab) {
-  CUR = id; if (!keepTab) TAB = TAB || 'chat';
-  const d = await api('/api/cases/'+id); const c = d.case, st = c.state;
-  const pend = st.pending ? st.pending.kind : '';
-  const tabs = ['chat','evidence','timeline','prd','tools'].map(t => `<button class="${TAB===t?'on':''}" onclick="TAB='${t}';openCase('${id}',true)">${t}</button>`).join('');
-  let body = '';
-  if (TAB==='chat') {
-    body = d.messages.map(m => `<div class="msg ${m.role==='user'?'user':'ai'}"><div class="who">${esc(m.sender)} · ${m.ts.slice(11,19)}</div>${esc(m.text)}</div>`).join('');
-    body += `<div class="row" style="margin-top:8px"><input id="reply" placeholder="Reply as ${$('user').value}…" onkeydown="if(event.key==='Enter')send()"><button onclick="send()">Send</button></div>`;
-  } else if (TAB==='evidence') {
-    const shares = st.type_shares || {};
-    body = `<h3>Classification (scores computed by code)</h3>` + Object.entries(shares).map(([k,v]) => `<div class="row"><div style="width:110px">${k}</div><div class="bar" style="width:${v*300}px"></div> ${v}</div>`).join('');
-    body += `<p class="muted">Committed: ${st.committed}. History: ${st.classification_history.map(h => (h.from||'∅')+'→'+h.to).join(', ')}</p>`;
-    body += `<h3>Cause hypotheses</h3><table><tr><th>cause</th><th>implies</th><th>resolution</th><th>score</th></tr>${st.causes.map(x => `<tr><td>${esc(x.label)}</td><td>${x.implies}</td><td>${x.resolution}</td><td>${x.score}</td></tr>`).join('')}</table>`;
-    body += `<h3>Evidence tags</h3><table>${st.tags.map(t => `<tr><td>${t.dir>0?'+':'−'}${t.strength}</td><td>${t.target}</td><td>${esc(t.text)}</td><td class="muted">${esc(t.source)}</td></tr>`).join('')}</table>`;
-    body += `<h3>Facts (with source)</h3><table>${st.facts.map(f => `<tr style="${f.superseded_by?'text-decoration:line-through;color:#999':''}"><td>${f.id}</td><td>${esc(f.key)}</td><td>${esc(f.value)}</td><td class="muted">${esc(f.source)}</td></tr>`).join('')}</table>`;
-    body += `<h3>Asked / dropped questions</h3><table>${st.asked.map(a => `<tr><td>asked</td><td>${esc(a.question)}</td><td>${esc(a.answer||'(pending)')}</td></tr>`).join('')}${st.dropped.map(x => `<tr><td>dropped</td><td colspan=2>${esc(x)} (could not change the decision, or answered by a tool)</td></tr>`).join('')}</table>`;
-    body += `<h3>Assumptions / unavailable evidence</h3>${st.assumptions.map(a => `<div>• ${esc(a)}</div>`).join('') || '<span class="muted">none</span>'}`;
-    if (st.fix && st.fix.attempts.length) body += `<h3>Fix attempts</h3><table>${st.fix.attempts.map(a => `<tr><td>${a.n}</td><td>${esc(a.hypothesis)}</td><td>${a.outcome}</td><td class="muted">${esc((a.failed_tests||[]).join(', '))}</td></tr>`).join('')}</table>`;
-  } else if (TAB==='timeline') {
-    body = `<table>${d.events.map(e => `<tr><td class="muted">${e.ts.slice(11,19)}</td><td>${esc(e.actor)}</td><td><b>${e.kind}</b></td><td><code>${esc(JSON.stringify(e.payload)).slice(0,260)}</code></td></tr>`).join('')}</table>`;
-  } else if (TAB==='prd') {
-    const pv = d.prd, prd = pv.prd || {};
-    body = pv.conflict_banner ? '<div class="banner">⚠ Conflicting requirements: affected sections frozen, dependent tickets on hold, decision pending.</div>' : '';
-    body += prd.title ? `<h3>PRD v${prd.version} ${prd.approved_version?'(approved v'+prd.approved_version+')':''}: ${esc(prd.title)}</h3>
-      <p><b>Problem:</b> ${esc(prd.problem)}</p><p><b>Users:</b> ${esc(prd.users)}</p>
-      <b>Options</b><table>${(prd.options||[]).map(o => `<tr><td>${o.id}</td><td>${esc(o.name)}</td><td>${esc(o.impact)}</td><td>effort ${o.effort}</td><td>${esc(o.risk)}</td></tr>`).join('')}</table>
-      <p><b>Chosen:</b> ${esc(prd.chosen)}</p>
-      <b>Success metrics</b><table>${(prd.metrics||[]).map(m => `<tr><td>${esc(m.metric)}</td><td>baseline ${esc(m.baseline)}</td><td>target ${esc(m.target)}</td></tr>`).join('')}</table>
-      <b>Edge cases</b><ul>${(prd.edge_cases||[]).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-      <b>Open questions</b><ul>${(prd.open_questions||[]).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">No PRD on this case.</p>';
-    body += `<h3>Decision ledger (append-only)</h3><table><tr><th>id</th><th>status</th><th>statement</th><th>source</th><th>supersedes / by</th><th>reason</th></tr>${d.ledger.map(e => `<tr><td>${e.id}</td><td>${e.status}</td><td>${esc(e.statement)}</td><td>${esc(e.source)} (${e.source_role})</td><td>${e.supersedes||''} ${e.superseded_by?'→ '+e.superseded_by:''}</td><td class="muted">${esc(e.reason||'')}</td></tr>`).join('')}</table>`;
-    body += `<h3>Tickets</h3><table>${d.tickets.map(t => `<tr><td>${t.id}</td><td>${esc(t.title)}</td><td>${t.status}</td><td><button class="sec" onclick="api('/api/tickets/${t.id}','POST',{status:'done'}).then(refresh)">mark done</button></td></tr>`).join('')}</table>`;
-    body += `<div class="row"><input id="req" placeholder="Stakeholder requirement statement (as current user)"><button onclick="api('/api/cases/${id}/requirements','POST',{statement:$('req').value}).then(r=>{alert(JSON.stringify(r));refresh()})">Add requirement</button></div>`;
-  } else {
-    body = `<table><tr><th>agent</th><th>tool</th><th>risk</th><th>outcome</th><th>ms</th><th>args</th></tr>${d.tool_calls.map(t => `<tr><td>${t.agent}</td><td>${t.tool}</td><td>${t.risk}</td><td>${t.outcome}</td><td>${t.latency_ms}</td><td><code>${esc(t.args).slice(0,120)}</code></td></tr>`).join('')}</table>`;
+function renderMetrics(m) {
+  $('metrics').innerHTML = Object.entries(m).map(([k, v]) => `${esc(k)}: <b>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</b>`).join('<br>');
+}
+function renderOutbox(ob) {
+  $('outbox').innerHTML = ob.slice(0, 12).map(o => `<div>→ ${esc(o.to_user || o.to_role)} · <i>${esc(o.kind)}</i>: ${esc(clip(o.text, 140))}</div>`).join('') || '-';
+}
+
+async function openCase(id, keep) {
+  const my = ++S.caseSeq;
+  if (S.cur !== id) { S.form = null; }
+  S.cur = id; markSelected();
+  let d;
+  try { d = await api('/api/cases/' + encodeURIComponent(id)); }
+  catch (e) {
+    if (my !== S.caseSeq) return;
+    if (e.status === 404) { S.cur = null; markSelected(); $('detail').innerHTML = '<div class="card muted">That case no longer exists. Select or create a case.</div>'; return; }
+    throw e;
   }
-  const actions = `<div class="row">
-    ${pend==='merge' ? `<button onclick="act('merge')">Merge & release PR (engineer)</button>`:''}
-    ${pend==='prod_change' ? `<button onclick="act('config-applied')">Record production change applied (owner)</button>`:''}
-    ${pend==='takeover' ? `<button onclick="act('extend-budget')">Extend budget & retry (engineer)</button>`:''}
-    <button class="sec" onclick="(()=>{const t=prompt('Override type: bug | config | feature | enhancement'); if(t) act('override',{type:t, reason: prompt('Reason?')||''});})()">Override classification</button>
-    <button class="sec" onclick="act('resume')">Resume from checkpoint</button>
-    ${st.pr ? `<span class="muted">PR: ${esc(st.pr.pr)} · branch ${esc(st.pr.branch)}</span>`:''}
-    ${st.escalation_report ? `<span class="muted">Escalation report: ${esc(st.escalation_report)}</span>`:''}</div>`;
-  $('detail').innerHTML = `<div class="card"><div class="row"><b style="font-size:15px">${esc(c.title)}</b></div>
-     <div class="row"><span class="pill">${c.id}</span><span class="pill ${c.severity}">${c.severity}</span><span class="pill">${c.top_type}</span>
-     <span class="pill ${c.status}">${c.stage} / ${c.status}${pend?' · waiting on '+pend:''}</span><span class="muted">requester ${esc(c.requester)}</span></div>${actions}</div>
-     <div class="card"><div class="tabs">${tabs}</div><div style="margin-top:10px">${body}</div></div>`;
+  if (my !== S.caseSeq) return;   // the user opened another case meanwhile
+  renderDetail(d);
 }
+
+function renderDetail(d) {
+  const c = d.case || {}, st = c.state || {}, id = c.id;
+  const pend = st.pending ? st.pending.kind : '';
+  const msgs = arr(d.messages);
+  const prevScroll = $('detail').scrollTop, prevChat = document.querySelector('.msgs');
+  const chatAtBottom = !prevChat || prevChat.scrollHeight - prevChat.scrollTop - prevChat.clientHeight < 40;
+  const prevChatScroll = prevChat ? prevChat.scrollTop : 0;
+  saveDrafts($('detail'));
+
+  const tabs = ['chat', 'evidence', 'timeline', 'prd', 'tools'].map(t =>
+    `<button class="${S.tab === t ? 'on' : ''}" data-act="tab" data-nav data-tab="${t}" aria-pressed="${S.tab === t}">${t}</button>`).join('');
+  let body = '';
+  if (S.tab === 'chat') {
+    body = `<div class="msgs">${msgs.map(m => `<div class="msg ${m.role === 'user' ? 'user' : 'ai'}"><div class="who">${esc(m.sender)} · ${esc(hms(m.ts))}</div>${esc(m.text)}</div>`).join('') || '<p class="muted">No messages yet.</p>'}</div>`;
+    body += `<div class="row" style="margin-top:8px"><input id="reply" data-draft="reply:${esc(id)}" maxlength="4000" aria-label="Reply" placeholder="Reply as ${esc($('user').value)}…"><button data-act="send">Send</button></div>`;
+  } else if (S.tab === 'evidence') {
+    const shares = st.type_shares || {};
+    body = `<h3>Classification (scores computed by code)</h3>` + (Object.entries(shares).map(([k, v]) => {
+      const n = Math.max(0, Math.min(1, Number(v) || 0));
+      return `<div class="row"><div style="width:110px">${esc(k)}</div><div class="bar" style="width:${n * 300}px"></div> ${esc(v)}</div>`;
+    }).join('') || '<span class="muted">not classified yet</span>');
+    body += `<p class="muted">Committed: ${esc(st.committed)}. History: ${esc(arr(st.classification_history).map(h => (h.from || '∅') + '→' + h.to).join(', ') || '-')}</p>`;
+    body += `<h3>Cause hypotheses</h3>` + table(`<tr><th>cause</th><th>implies</th><th>resolution</th><th>score</th></tr>${arr(st.causes).map(x => `<tr><td>${esc(x.label)}</td><td>${esc(x.implies)}</td><td>${esc(x.resolution)}</td><td>${esc(x.score)}</td></tr>`).join('')}`);
+    body += `<h3>Evidence tags</h3>` + table(arr(st.tags).map(t => `<tr><td>${t.dir > 0 ? '+' : '−'}${esc(t.strength)}</td><td>${esc(t.target)}</td><td>${esc(t.text)}</td><td class="muted">${esc(t.source)}</td></tr>`).join(''));
+    body += `<h3>Facts (with source)</h3>` + table(arr(st.facts).map(f => `<tr style="${f.superseded_by ? 'text-decoration:line-through;color:#999' : ''}"><td>${esc(f.id)}</td><td>${esc(f.key)}</td><td>${esc(f.value)}</td><td class="muted">${esc(f.source)}</td></tr>`).join(''));
+    body += `<h3>Asked / dropped questions</h3>` + table(`${arr(st.asked).map(a => `<tr><td>asked</td><td>${esc(a.question)}</td><td>${esc(a.answer || '(pending)')}</td></tr>`).join('')}${arr(st.dropped).map(x => `<tr><td>dropped</td><td colspan=2>${esc(x)} (could not change the decision, or answered by a tool)</td></tr>`).join('')}`);
+    body += `<h3>Assumptions / unavailable evidence</h3>${arr(st.assumptions).map(a => `<div>• ${esc(a)}</div>`).join('') || '<span class="muted">none</span>'}`;
+    const attempts = arr(st.fix && st.fix.attempts);
+    if (attempts.length) body += `<h3>Fix attempts</h3>` + table(attempts.map(a => `<tr><td>${esc(a.n)}</td><td>${esc(a.hypothesis)}</td><td>${esc(a.outcome)}</td><td class="muted">${esc(arr(a.failed_tests).join(', '))}</td></tr>`).join(''));
+  } else if (S.tab === 'timeline') {
+    const ev = arr(d.events);
+    body = ev.length ? table(ev.map(e => `<tr><td class="muted">${esc(hms(e.ts))}</td><td>${esc(e.actor)}</td><td><b>${esc(e.kind)}</b></td><td><code>${esc(clip(JSON.stringify(e.payload), 260))}</code></td></tr>`).join('')) : '<p class="muted">No events.</p>';
+  } else if (S.tab === 'prd') {
+    const pv = d.prd || {}, prd = pv.prd || {};
+    body = pv.conflict_banner ? '<div class="banner">⚠ Conflicting requirements: affected sections frozen, dependent tickets on hold, decision pending.</div>' : '';
+    body += prd.title ? `<h3>PRD v${esc(prd.version)} ${prd.approved_version ? '(approved v' + esc(prd.approved_version) + ')' : ''}: ${esc(prd.title)}</h3>
+      <p><b>Problem:</b> ${esc(prd.problem)}</p><p><b>Users:</b> ${esc(prd.users)}</p>
+      <b>Options</b>${table(arr(prd.options).map(o => `<tr><td>${esc(o.id)}</td><td>${esc(o.name)}</td><td>${esc(o.impact)}</td><td>effort ${esc(o.effort)}</td><td>${esc(o.risk)}</td></tr>`).join(''))}
+      <p><b>Chosen:</b> ${esc(prd.chosen)}</p>
+      <b>Success metrics</b>${table(arr(prd.metrics).map(m => `<tr><td>${esc(m.metric)}</td><td>baseline ${esc(m.baseline)}</td><td>target ${esc(m.target)}</td></tr>`).join(''))}
+      <b>Edge cases</b><ul>${arr(prd.edge_cases).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <b>Open questions</b><ul>${arr(prd.open_questions).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">No PRD on this case.</p>';
+    body += `<h3>Decision ledger (append-only)</h3>` + table(`<tr><th>id</th><th>status</th><th>statement</th><th>source</th><th>supersedes / by</th><th>reason</th></tr>${arr(d.ledger).map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.status)}</td><td>${esc(e.statement)}</td><td>${esc(e.source)} (${esc(e.source_role)})</td><td>${esc(e.supersedes || '')} ${e.superseded_by ? '→ ' + esc(e.superseded_by) : ''}</td><td class="muted">${esc(e.reason || '')}</td></tr>`).join('')}`);
+    const tk = arr(d.tickets);
+    body += `<h3>Tickets</h3>` + (!tk.length ? '<p class="muted">No tickets.</p>' : table(tk.map(t => `<tr><td>${esc(t.id)}</td><td>${esc(t.title)}</td><td>${esc(t.status)}</td><td>${t.status === 'done' ? '' : `<button class="sec" data-act="ticket-done" data-id="${esc(t.id)}">mark done</button>`}</td></tr>`).join('')));
+    body += `<div class="row"><input id="req" data-draft="req:${esc(id)}" maxlength="1000" aria-label="Stakeholder requirement" placeholder="Stakeholder requirement statement (as current user)"><button data-act="add-req">Add requirement</button></div>`;
+  } else {
+    body = table(`<tr><th>agent</th><th>tool</th><th>risk</th><th>outcome</th><th>ms</th><th>args</th></tr>${arr(d.tool_calls).map(t => `<tr><td>${esc(t.agent)}</td><td>${esc(t.tool)}</td><td>${esc(t.risk)}</td><td>${esc(t.outcome)}</td><td>${esc(t.latency_ms)}</td><td><code>${esc(clip(t.args, 120))}</code></td></tr>`).join('')}`);
+  }
+
+  const overrideForm = S.form && S.form.kind === 'override' ? `<div class="inline-form">
+      <label for="ovtype">New type</label>
+      <select id="ovtype" class="in">${TYPES.map(t => `<option value="${t}" ${t === c.top_type ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <label for="ovreason">Reason (required)</label>
+      <input id="ovreason" data-draft="override:${esc(id)}" maxlength="500">
+      <div class="row"><button data-act="override-confirm">Apply override</button><button class="sec" data-act="form-cancel" data-nav>Cancel</button></div></div>` : '';
+  const actions = `<div class="row">
+    ${pend === 'merge' ? `<button data-act="case" data-path="merge">Merge &amp; release PR (engineer)</button>` : ''}
+    ${pend === 'prod_change' ? `<button data-act="case" data-path="config-applied">Record production change applied (owner)</button>` : ''}
+    ${pend === 'takeover' ? `<button data-act="case" data-path="extend-budget">Extend budget &amp; retry (engineer)</button>` : ''}
+    <button class="sec" data-act="override-start" data-nav>Override classification…</button>
+    <button class="sec" data-act="case" data-path="resume">Resume from checkpoint</button>
+    ${st.pr ? `<span class="muted">PR: ${esc(st.pr.pr)} · branch ${esc(st.pr.branch)}</span>` : ''}
+    ${st.escalation_report ? `<span class="muted">Escalation report: ${esc(st.escalation_report)}</span>` : ''}</div>${overrideForm}`;
+
+  $('detail').innerHTML = `<div class="card"><div class="row"><b style="font-size:15px">${esc(c.title)}</b></div>
+     <div class="row"><span class="pill">${esc(id)}</span><span class="pill ${esc(c.severity)}">${esc(c.severity)}</span><span class="pill">${esc(c.top_type)}</span>
+     <span class="pill ${esc(c.status)}">${esc(c.stage)} / ${esc(c.status)}${pend ? ' · waiting on ' + esc(pend) : ''}</span><span class="muted">requester ${esc(c.requester)}</span></div>${actions}</div>
+     <div class="card"><div class="tabs" role="tablist">${tabs}</div><div style="margin-top:10px">${body}</div></div>`;
+  restoreDrafts($('detail'));
+
+  // Keep the reader's place: jump to the newest message only when the case changed, new messages
+  // arrived, or they were already at the bottom; otherwise restore the previous scroll positions.
+  const sameCase = S.lastRender.id === id;
+  const box = document.querySelector('.msgs');
+  if (box) box.scrollTop = (!sameCase || msgs.length > S.lastRender.msgs || chatAtBottom) ? box.scrollHeight : prevChatScroll;
+  if (sameCase) $('detail').scrollTop = prevScroll;
+  S.lastRender = { id, msgs: msgs.length };
+}
+
+// ---- actions -------------------------------------------------------------------------------
+const caseUrl = path => `/api/cases/${encodeURIComponent(S.cur)}/${path}`;
+const ACTIONS = {
+  'retry-init': () => init(),
+  'open-case': el => { S.tab = S.tab || 'chat'; return openCase(el.dataset.id).catch(e => toast(e.message, 'bad')); },
+  'tab': el => { S.tab = el.dataset.tab; return openCase(S.cur, true).catch(e => toast(e.message, 'bad')); },
+  'form-cancel': () => { S.form = null; return refresh().catch(e => toast(e.message, 'bad')); },
+  'reject-start': el => { S.form = { kind: 'reject', id: el.dataset.id }; return refresh().catch(e => toast(e.message, 'bad')).then(() => $('rejreason') && $('rejreason').focus()); },
+  'override-start': () => { S.form = { kind: 'override' }; return openCase(S.cur, true).then(() => $('ovreason') && $('ovreason').focus()).catch(e => toast(e.message, 'bad')); },
+
+  'submit-new': () => run(async () => {
+    const t = $('newtext').value.trim();
+    if (!t) { toast('Describe the problem first.'); $('newtext').focus(); return; }
+    const r = await api('/api/cases', 'POST', { text: t });
+    $('newtext').value = ''; S.tab = 'chat'; S.form = null; S.cur = r.case.id;
+    await refresh();
+  }),
+  'send': () => run(async () => {
+    const el = $('reply'); const t = el ? el.value.trim() : '';
+    if (!t) { el && el.focus(); return; }
+    await api(caseUrl('messages'), 'POST', { text: t });
+    delete S.drafts['reply:' + S.cur]; el.value = '';
+    await refresh();
+    $('reply') && $('reply').focus();
+  }),
+  'case': el => run(async () => {
+    await api(caseUrl(el.dataset.path), 'POST');
+    await refresh();
+  }),
+  'override-confirm': () => run(async () => {
+    const type = $('ovtype').value, reason = $('ovreason').value.trim();
+    if (!reason) { toast('Give a reason for the override.'); $('ovreason').focus(); return; }
+    await api(caseUrl('override'), 'POST', { type, reason });
+    delete S.drafts['override:' + S.cur]; S.form = null;
+    toast(`Classification set to ${type}.`, 'ok');
+    await refresh();
+  }),
+  'approve': el => run(async () => {
+    await api('/api/approvals/' + encodeURIComponent(el.dataset.id), 'POST', { approve: true, reason: 'approved in inbox' });
+    toast('Approved.', 'ok'); await refresh();
+  }),
+  'reject-confirm': el => run(async () => {
+    const reason = ($('rejreason') ? $('rejreason').value : '').trim();
+    if (!reason) { toast('Give a reason for the rejection.'); $('rejreason') && $('rejreason').focus(); return; }
+    await api('/api/approvals/' + encodeURIComponent(el.dataset.id), 'POST', { approve: false, reason });
+    delete S.drafts['reject:' + el.dataset.id]; S.form = null;
+    toast('Rejected.', 'ok'); await refresh();
+  }),
+  'conflict': el => run(async () => {
+    const d = el.dataset.d;
+    await api('/api/conflicts/' + encodeURIComponent(el.dataset.id), 'POST',
+              { decision: d, statement: d === 'compromise' ? COMPROMISE : null, reason: 'decided in inbox' });
+    toast('Conflict resolved.', 'ok'); await refresh();
+  }),
+  'ticket-done': el => run(async () => {
+    await api('/api/tickets/' + encodeURIComponent(el.dataset.id), 'POST', { status: 'done' });
+    await refresh();
+  }),
+  'add-req': () => run(async () => {
+    const el = $('req'); const statement = el ? el.value.trim() : '';
+    if (!statement) { toast('Write the requirement first.'); el && el.focus(); return; }
+    const r = await api(caseUrl('requirements'), 'POST', { statement });
+    delete S.drafts['req:' + S.cur]; el.value = '';
+    toast(`Recorded ${r.entry}${r.conflict ? ': it conflicts with an existing decision, approval needed' : ''}.`, r.conflict ? '' : 'ok');
+    await refresh();
+  }),
+  'tick': () => run(async () => {
+    const r = await api('/api/followups/tick', 'POST', { advance_hours: 24 });
+    const n = Array.isArray(r) ? r.length : 0;
+    toast(`${n} follow-up action${n === 1 ? '' : 's'}.`);
+    await refresh();
+  }),
+};
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  if (S.busy && !el.hasAttribute('data-nav')) return;
+  const fn = ACTIONS[el.dataset.act];
+  if (fn) fn(el);
+});
+document.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229) return;   // IME composition in progress
+  const t = e.target;
+  if (t.id === 'reply' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ACTIONS.send(); }
+  else if (t.id === 'req' && e.key === 'Enter') { e.preventDefault(); ACTIONS['add-req'](); }
+  else if (t.id === 'ovreason' && e.key === 'Enter') { e.preventDefault(); ACTIONS['override-confirm'](); }
+  else if (t.id === 'rejreason' && e.key === 'Enter') { e.preventDefault(); const b = document.querySelector('[data-act="reject-confirm"]'); b && ACTIONS['reject-confirm'](b); }
+  else if (t.id === 'newtext' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ACTIONS['submit-new'](); }
+  else if (t.classList && t.classList.contains('case') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); ACTIONS['open-case'](t); }
+  else if (e.key === 'Escape' && S.form) { ACTIONS['form-cancel'](); }
+});
+$('user').addEventListener('change', () => {
+  saveDrafts(); S.form = null;
+  localStorage.setItem('actingUser', $('user').value);
+  refresh().catch(e => toast(e.message, 'bad'));
+});
+window.addEventListener('unhandledrejection', e => { toast((e.reason && e.reason.message) || 'Unexpected error', 'bad'); });
+
 init();
 </script>
 </body>
