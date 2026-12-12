@@ -25,7 +25,7 @@ from .db import Store, new_id, now
 from .gateway import ToolGateway
 from .llm import ClaudeLLM, make_llm, patch_problems
 from .policy import load_policy, load_rbac
-from .tools import (merge_pr_to_deployed, reset_deployed, workspace_diff, workspace_prepare,
+from .tools import (ToolError, merge_pr_to_deployed, reset_deployed, workspace_diff, workspace_prepare,
                     workspace_reset_file)
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
@@ -889,7 +889,8 @@ class Platform:
         facts = self._facts_of(st)
         if not st.get("bug_statement"):
             st["bug_statement"] = {
-                "expected": (f"Dashboard total matches {facts.get('expected_source')}" if facts.get("expected_source")
+                "expected": (f"User: {facts['expected_behaviour']}" if facts.get("expected_behaviour")
+                             else f"Dashboard total matches {facts.get('expected_source')}" if facts.get("expected_source")
                              else "Behaviour defined by config/business rules" if st["component"] == "dialer"
                              else "(source of expected behaviour not stated)"),
                 "actual": st["original_text"] + (f" ({facts.get('direction')} by {facts.get('amount'):,.0f})" if facts.get("amount") and facts.get("direction") else ""),
@@ -900,10 +901,17 @@ class Platform:
             return     # already confirmed (e.g. back from classify)
         st["flags"]["reinvestigate"] = False
         evaluator = kb.EVALUATORS.get(st["component"] or "")
-        if not evaluator:
-            st["budgets"]["tool_calls"] = self.policy.budget("investigate", "tool_calls")
-            st["assumptions"].append("No investigation playbook for this component; escalating with what is known")
-            return
+        if not evaluator or not st["causes"]:
+            if not st.get("generic_investigated"):
+                st["generic_investigated"] = True
+                self._generic_investigate(case, facts)
+            if not st.get("reproduced"):
+                st["budgets"]["tool_calls"] = max(st["budgets"]["tool_calls"], self.policy.budget("investigate", "tool_calls"))
+                note = "No playbook for this issue and it could not be reproduced; escalating with what was found"
+                if note not in st["assumptions"]:
+                    st["assumptions"].append(note)
+                return
+            evaluator = lambda *_: []       # noqa: E731  (the reproduction tags are already recorded)
         facts["_candidates"] = [c["id"] for c in st["causes"]]
         if st["component"] == "dashboard" and not facts.get("date"):
             note = "Assumed the reported date is yesterday (user did not say)"
@@ -941,6 +949,130 @@ class Platform:
             st["budgets"]["tool_calls"] = max(st["budgets"]["tool_calls"], self.policy.budget("investigate", "tool_calls"))
             self.store.event(case["id"], "investigator", "no_confirmed_cause",
                              {"top": [(c["id"], c["score"]) for c in causes[:3]]})
+
+    def _generic_investigate(self, case, facts):
+        """No playbook: investigate through the authorised integrations anyway (docs and rules, code,
+        logs, database), then let the test runner decide whether the leading hypothesis reproduces."""
+        st, cid, comp = case["state"], case["id"], case["state"]["component"]
+        t = lambda tool, **a: self._tool(case, "investigator", tool, **a)  # noqa: E731
+        terms = kb.search_terms(st["original_text"], facts)
+        obs = []
+        if comp:   # business context: what the product is supposed to do
+            for k in (t("knowledge_search", query=f"{comp} {' '.join(terms)}") or {"results": []})["results"][:2]:
+                obs.append(f"Docs - {k['title']}: {k['body']}")
+            for r in (t("read_rules", component=comp) or {"rules": []})["rules"][:3]:
+                obs.append(f"Business rule: {json.dumps(r, default=str)[:200]}")
+            if st["bug_statement"]["expected"].startswith("(") and obs:
+                st["bug_statement"]["expected"] = f"As documented: {obs[0].split(': ', 1)[-1][:200]}"
+        hits = []
+        for term in terms[:3]:
+            hits += (t("code_search", term=term) or {"hits": []})["hits"]
+        if hits:
+            obs.append("Code matches: " + "; ".join(f"{h['file']}:{h['line']} `{h['text'][:70]}`" for h in hits[:5]))
+        path = kb.COMPONENT_FILES.get(comp or "")
+        if not path and hits:
+            files = [h["file"] for h in hits]
+            path = max(set(files), key=files.count)
+        src = (t("read_source", file=path) or {}).get("source") if path else None
+        if src:
+            obs.append(f"Read {path} ({len(src.splitlines())} lines)")
+        logs = []
+        # "error" across every service only adds unrelated noise when the component is unknown
+        for term in terms[:2] + (["error"] if comp else []):
+            r = t("search_logs", service=comp, contains=term) if comp else t("search_logs", contains=term)
+            logs += [ln for ln in (r or {"lines": []})["lines"] if ln not in logs]
+        obs.append(f"Logs: {len(logs)} matching line(s)" + (": " + "; ".join(
+            f"{ln['ts']} {ln.get('level')} {ln.get('event')}" for ln in logs[:3]) if logs else
+            f" for {terms[:2]} (no logged failure)"))
+        tables = (t("query_db", sql="SELECT name FROM sqlite_master WHERE type='table'") or {"rows": []})["rows"]
+        if tables:
+            obs.append("Database tables available: " + ", ".join(r["name"] for r in tables))
+        st["investigation_notes"] = obs
+        for i, o in enumerate(obs):
+            self._add_fact(case, f"evidence:investigation:{i}", o[:300], "tool:investigation")
+        self.store.event(cid, "investigator", "generic_investigation", {"terms": terms, "file": path, "findings": len(obs)})
+        if not path or not src:
+            st["assumptions"].append("Could not locate the code for this behaviour")
+            return
+        st["target_file"] = path
+        if not isinstance(self.llm, ClaudeLLM):
+            st["assumptions"].append("Offline mode cannot write a reproducing test for an issue without a playbook; "
+                                     "the findings go to the engineer")
+            return
+        self._reproduce(case, path, src, obs)
+
+    def _reproduce(self, case, path, src, obs):
+        """The model proposes a hypothesis and a test; the runner decides. Three tries at most."""
+        import ast
+        st, cid = case["state"], case["id"]
+        st["repro_attempts"] = []
+        rp, feedback = "tests/test_repro_observed_defect.py", None
+        workspace_prepare(self.settings, cid)
+        for _ in range(3):
+            try:
+                d = self.llm.diagnose(cid, st["bug_statement"], path, src, obs, feedback)
+                d["repro_test"] = re.sub(r"^```(?:python)?\s*\n|\n```\s*$", "", d["repro_test"].strip())
+            except Exception as e:
+                self.store.event(cid, "investigator", "llm_diagnose_failed", {"error": str(e)[:200]})
+                st["repro_attempts"].append(f"model unavailable: {str(e)[:120]}")
+                return
+            try:
+                tree = ast.parse(d["repro_test"])
+                ok = any(isinstance(x, ast.FunctionDef) and x.name.startswith("test_") for x in ast.walk(tree))
+                why = "it defines no test_ function"
+            except SyntaxError as e:
+                ok, why = False, f"SyntaxError: {e.msg} at line {e.lineno}"
+            if not ok:
+                feedback = f"repro_test was not usable: {why}. Return only Python source, no markdown fences."
+                st["repro_attempts"].append(f"'{d['hypothesis'][:120]}': {feedback}")
+                continue
+            self.gw.call(case, "fixer", "workspace_write", {"case_id": cid, "edits": [{"path": rp, "create": d["repro_test"]}]})
+            r = self.gw.call(case, "fixer", "run_tests", {"case_id": cid, "select": [rp]})
+            out = r["data"] if r["ok"] else {"failed": [], "passed": [], "output": r.get("error", "")}
+            failed_assert = out["failed"] and "AssertionError" in out["output"] and "ERROR " not in out["output"]
+            if failed_assert:
+                hyp = " ".join(d["hypothesis"].split())[:200]
+                rules = (self._tool(case, "investigator", "read_rules", component=st["component"]) or {"rules": []})["rules"]
+                report = dict(st["bug_statement"], user_said=[st["original_text"]] + [a.get("answer") or "" for a in st["asked"]])
+                try:   # two independent reviews; both must accept (fail closed)
+                    fail_txt = "\n".join(ln for ln in out["output"].splitlines() if "Error" in ln or ln.startswith("E "))[-600:]
+                    runs = [self.llm.check_repro(cid, report, rules, hyp, d["repro_test"], fail_txt) for _ in range(2)]
+                    for r in runs:
+                        r["conflicting_rule"] = ClaudeLLM.violated_rule(r)
+                    no = next((r for r in runs if r["conflicting_rule"] or not r.get("shows_reported_problem")), None)
+                    chk = no or runs[0]
+                except Exception as e:      # fail closed: no independent check, no reproduction
+                    chk = {"shows_reported_problem": False, "conflicting_rule": None, "reason": f"check unavailable: {e}"[:150]}
+                self.store.event(cid, "investigator", "repro_checked", chk)
+                if chk.get("conflicting_rule"):
+                    feedback = (f"REJECTED: the test expects behaviour that violates business rule {chk['conflicting_rule']} "
+                                f"({chk['reason'][:150]}). Do not change rule-governed behaviour; reproduce the reported symptom.")
+                    st["repro_attempts"].append(f"'{hyp[:120]}': test fails, but rejected - conflicts with {chk['conflicting_rule']}")
+                    continue
+                if not chk.get("shows_reported_problem"):
+                    feedback = f"REJECTED: the failing test is not the reported problem ({chk['reason'][:150]})."
+                    st["repro_attempts"].append(f"'{hyp[:120]}': test fails, but rejected - not the reported problem "
+                                                f"({chk['reason'][:100]})")
+                    continue
+            if failed_assert:
+                first = next((ln for ln in out["output"].splitlines() if "AssertionError" in ln), "")[-160:]
+                st["repro_attempts"].append(f"'{hyp}': reproduced ({first.strip()})")
+                st["causes"] = [c for c in st["causes"] if c["id"] != "observed_defect"] + [
+                    {"id": "observed_defect", "label": hyp, "implies": "bug", "resolution": "fix",
+                     "playbook": None, "runbook": None, "score": 0}]
+                self._add_tags(case, [
+                    {"target": "observed_defect", "kind": "cause", "dir": 1, "strength": "strong",
+                     "text": f"Reproduced: {rp} fails on the current code ({first.strip()[:100]})", "source": "run_tests"},
+                    {"target": "observed_defect", "kind": "cause", "dir": 1, "strength": "weak",
+                     "text": f"Code reading: {hyp}", "source": "read_source+llm"}])
+                st["repro_test"], st["reproduced"] = d["repro_test"], True
+                self.store.event(cid, "investigator", "reproduced", {"hypothesis": hyp, "test": rp})
+                return
+            feedback = ("the test PASSES on the current code, so it does not reproduce the report" if out.get("passed")
+                        and not out["failed"] else "the test errored instead of failing an assertion: "
+                        + out["output"][-300:])
+            st["repro_attempts"].append(f"'{d['hypothesis'][:120]}': not reproduced ({feedback[:120]})")
+        self.store.event(cid, "investigator", "not_reproduced", {"attempts": st["repro_attempts"]})
 
     def _llm_retag(self, case, tags):
         """LLM mode: re-tag observations N times; disagreement blocks commitment."""
@@ -1051,12 +1183,16 @@ class Platform:
             return None, None
         if isinstance(self.llm, ClaudeLLM):
             st = case["state"]
-            src = (self.settings.workspaces / case["id"] / "collections_app" / "dashboard.py").read_text(encoding="utf-8")
+            path = st.get("target_file") or "collections_app/dashboard.py"
+            src = (self.settings.workspaces / case["id"] / path).read_text(encoding="utf-8")
+            extra = {"path": path, "repro": st.get("repro_test")} if st.get("target_file") else {}
             last = st["fix"]["attempts"][-1] if st["fix"]["attempts"] else None
             feedback = json.dumps({k: v for k, v in last.items() if k != "edits"}, default=str) if last else None
             for _ in range(2):      # one free re-ask on a malformed proposal, before it costs a fix attempt
                 try:
-                    p = self.llm.propose_patch(case["id"], src, st["confirmed_cause"]["label"], feedback)
+                    p = self.llm.propose_patch(case["id"], src, st["confirmed_cause"]["label"], feedback, **extra)
+                    if st.get("repro_test"):
+                        p["repro_test"] = st["repro_test"]      # already shown by the runner to fail on base
                 except Exception as e:
                     self.store.event(case["id"], "fixer", "llm_patch_failed", {"error": str(e)[:200]})
                     return None, None
@@ -1064,7 +1200,7 @@ class Platform:
                 if not probs:
                     hyp = " ".join(p["hypothesis"].split())[:200]
                     return {"hypothesis": f"LLM: {hyp}",
-                            "edits": [{"path": "collections_app/dashboard.py", "old": p["old"], "new": p["new"]}]}, p["repro_test"]
+                            "edits": [{"path": path, "old": p["old"], "new": p["new"]}]}, p["repro_test"]
                 self.store.event(case["id"], "fixer", "llm_patch_malformed", {"problems": probs})
                 feedback = json.dumps({"previous_proposal_rejected_before_testing": probs})
         return None, None
@@ -1093,19 +1229,52 @@ class Platform:
         attempts = "\n".join(f"{a['n']}. {a['hypothesis']} -> {a['outcome']} (failed: {a.get('failed_tests')})"
                              for a in st["fix"]["attempts"])
         bs = st["bug_statement"]
+        if st["component"] == "dashboard" and not st.get("target_file"):
+            risk = "Aggregation change; affects dashboard totals historically shown."
+            verify = "Compare dashboard daily total against direct IST query for the reported date."
+        else:
+            f = st.get("target_file") or kb.COMPONENT_FILES.get(st["component"] or "", "the changed module")
+            risk = f"Behaviour change in {f}; callers of the changed function are affected. Review the diff below."
+            verify = f"Re-run the reported scenario: {bs['actual'][:120]}. The reproducing test guards it from now on."
         body = (f"## Bug statement\n- Expected: {bs['expected']}\n- Actual: {bs['actual']}\n- Scope: {bs['scope']}\n\n"
                 f"## Root cause\n{cause['label']}\n\n## Evidence\n" + "\n".join(f"- {e}" for e in ev) +
                 f"\n\n## Reproducing test\n`tests/test_repro_{cause['id']}.py` (fails on base, passes with fix; verified by runner)\n\n"
-                f"## Attempts\n{attempts}\n\n## Risk\nAggregation change; affects dashboard totals historically shown.\n\n"
-                f"## How to verify after release\nCompare dashboard daily total against direct IST query for the reported date.\n\n"
+                f"## Attempts\n{attempts}\n\n## Risk\n{risk}\n\n## How to verify after release\n{verify}\n\n"
+                + (f"## Investigation\n" + "\n".join(f"- {o[:200]}" for o in st.get("investigation_notes", [])) + "\n\n"
+                   if st.get("investigation_notes") else "") +
                 f"Case: {case['id']}. Production deployment is outside the agent's permissions; a human merges and releases.")
+        try:
+            from .tools import read_rules
+            rules = [r for r in read_rules(self.settings, st["component"])["rules"] if r.get("owner_role") == "compliance"]
+        except Exception:
+            rules = []
+        if rules:
+            ids = ", ".join(r["id"] for r in rules)
+            body += (f"\n\n## Sign-off required\nThis code is governed by {ids} (owner: compliance). "
+                     "Merge needs Compliance sign-off in addition to engineer review.")
+            st["pr_signoff"] = [r["id"] for r in rules]
         r = self.gw.call(case, "fixer", "open_pr", {"case_id": case["id"], "title": f"Fix: {cause['label']}", "body": body})
         st["pr"] = r["data"] if r["ok"] else {"error": r.get("error")}
         self.store.notify(case["id"], "pr_review", f"PR ready for review: {st['pr'].get('pr')}", to_role="engineer")
+        if st.get("pr_signoff"):
+            self.store.notify(case["id"], "pr_signoff", f"PR {st['pr'].get('pr')} changes code governed by "
+                              f"{', '.join(st['pr_signoff'])}; Compliance sign-off needed", to_role="compliance")
         self._add_commitment(case, "delivery", "PR review/merge", "engineer", 24)
-        self._say(case, f"Root cause found: {cause['label']}. I wrote a reproducing test, fixed it, and the full test "
-                        f"suite passes. Pull request {st['pr'].get('pr')} is waiting for engineer review. I'll verify "
+        self._say(case, f"Root cause found: {cause['label']}. I reproduced it with a failing test, fixed it, and the "
+                        f"full test suite passes. Pull request {st['pr'].get('pr')} is waiting for engineer review. I'll verify "
                         "the numbers after it is released.")
+
+    def signoff_pr(self, cid: str, user: str) -> dict:
+        u = self.user(user)
+        if u["role"] not in ("compliance", "admin"):
+            raise PlatformError("only compliance can sign off a rule-governed PR")
+        case = self._case(cid)
+        if not case["state"].get("pr_signoff"):
+            raise PlatformError("this PR does not need a sign-off")
+        case["state"]["signed_off_by"] = user
+        self.store.event(cid, user, "pr_signed_off", {"rules": case["state"]["pr_signoff"]})
+        self.store.save_case(case)
+        return {"signed_off_by": user}
 
     def merge_pr(self, cid: str, user: str) -> dict:
         u = self.user(user)
@@ -1115,7 +1284,17 @@ class Platform:
         case = self._case(cid)
         if not case["state"].get("pr"):
             raise PlatformError("no PR on this case")
-        merge_pr_to_deployed(self.settings, cid)
+        need = case["state"].get("pr_signoff")
+        if need and not case["state"].get("signed_off_by"):
+            self.store.event(cid, user, "merge_denied", {"reason": "compliance sign-off missing", "rules": need})
+            raise PlatformError(f"merge refused: this PR changes code governed by {', '.join(need)}; "
+                                "Compliance must sign off first")
+        try:
+            released = merge_pr_to_deployed(self.settings, cid)
+        except ToolError as e:
+            self.store.event(cid, user, "merge_refused", {"reason": str(e)})
+            raise PlatformError(f"merge refused: {e}")
+        self.store.event(cid, user, "released", released)
         self.gw.invalidate(cid)
         case["state"]["flags"]["merged"] = True
         self._close_commitments(case, "PR review")
@@ -1553,6 +1732,10 @@ class Platform:
             lines += [f"    {'+' if t['dir'] > 0 else '-'} {t['text']} [{t['source']}]" for t in ev]
         lines += ["", "## Fix attempts"] + [f"- {a.get('n')}. {a.get('hypothesis')}: {a.get('outcome')} failed={a.get('failed_tests')}" for a in st["fix"]["attempts"]]
         lines += ["", "## Tool queries"] + [f"- {c['tool']} {c['args']} -> {c['outcome']}" for c in calls]
+        if st.get("investigation_notes"):
+            lines += ["", "## Investigation findings"] + [f"- {o[:300]}" for o in st["investigation_notes"]]
+        if st.get("repro_attempts"):
+            lines += ["", "## Reproduction attempts"] + [f"- {a}" for a in st["repro_attempts"]]
         lines += ["", "## Unavailable evidence / assumptions"] + [f"- {a}" for a in st["assumptions"]]
         lines += ["", "## Suggested next checks", "- Review the failing tests above against the hypotheses",
                   "- Check production-only data that the sandbox cannot reproduce",
@@ -1564,14 +1747,20 @@ class Platform:
         self._add_commitment(case, "delivery", "engineer takeover", "engineer", 4)
         self.store.event(case["id"], "supervisor", "escalated", {"report": str(path)})
         # Say what is actually being handed over (not "hypotheses, attempts" when there were none).
-        if not kb.EVALUATORS.get(st["component"] or ""):
+        if not kb.EVALUATORS.get(st["component"] or "") and not st.get("investigation_notes"):
             why = "I don't have an investigation playbook for this part of the system"
+        elif not kb.EVALUATORS.get(st["component"] or "") and not st.get("repro_attempts") and not st["fix"]["attempts"]:
+            why = "I don't have a playbook for this part of the system and could not reproduce it offline"
         elif st["fix"]["attempts"]:
             why = f"my {len(st['fix']['attempts'])} fix attempt(s) did not pass the tests"
+        elif st.get("repro_attempts"):
+            why = "I investigated but could not reproduce it with a failing test"
         else:
             why = "the evidence did not point to a single cause"
         handed = [self._fact_phrase(f["key"], f["value"]) for f in told if f["key"] in self.SUMMARY_KEYS]
         parts = (["what you told me (" + "; ".join(handed) + ")"] if handed else ["your report"])
+        if st.get("investigation_notes"):
+            parts.append(f"what I found in the code, logs and data ({len(st['investigation_notes'])} findings)")
         if any(c["score"] for c in causes):
             parts.append("the ranked hypotheses and evidence")
         if st["fix"]["attempts"]:

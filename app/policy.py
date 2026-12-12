@@ -52,8 +52,10 @@ GUARDS = {
     "suite_green": lambda c, p, st: _last_fix(c["state"]).get("suite_green") is True,
     "failure_contradicts_cause": lambda c, p, st: _last_fix(c["state"]).get("outcome") == "contradicts"
         and len(c["state"]["fix"]["attempts"]) < p.budget("fix", "attempts"),
-    "fix_budget_exhausted": lambda c, p, st: len(c["state"].get("fix", {}).get("attempts", []))
-        >= p.budget("fix", "attempts") and _last_fix(c["state"]).get("suite_green") is not True,
+    # Running out of candidates before the budget also ends fixing (it used to leave the case in "fix").
+    "fix_budget_exhausted": lambda c, p, st: (len(c["state"].get("fix", {}).get("attempts", []))
+        >= p.budget("fix", "attempts") or _last_fix(c["state"]).get("outcome") == "exhausted")
+        and _last_fix(c["state"]).get("suite_green") is not True,
     "verified": lambda c, p, st: c["state"].get("flags", {}).get("verification") == "passed",
     "verification_failed": lambda c, p, st: c["state"].get("flags", {}).get("verification") == "failed",
     "human_extended_budget": lambda c, p, st: bool(c["state"].get("flags", {}).get("human_extended")),

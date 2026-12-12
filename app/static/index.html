@@ -273,6 +273,7 @@ function renderDetail(d) {
       <input id="ovreason" data-draft="override:${esc(id)}" maxlength="500">
       <div class="row"><button data-act="override-confirm">Apply override</button><button class="sec" data-act="form-cancel" data-nav>Cancel</button></div></div>` : '';
   const actions = `<div class="row">
+    ${pend === 'merge' && (st.pr_signoff || []).length && !st.signed_off_by ? `<button data-act="case" data-path="signoff">Sign off rule-governed PR (compliance: ${esc(st.pr_signoff.join(', '))})</button>` : ''}
     ${pend === 'merge' ? `<button data-act="case" data-path="merge">Merge &amp; release PR (engineer)</button>` : ''}
     ${pend === 'prod_change' ? `<button data-act="case" data-path="config-applied">Record production change applied (owner)</button>` : ''}
     ${pend === 'takeover' ? `<button data-act="case" data-path="extend-budget">Extend budget &amp; retry (engineer)</button>` : ''}

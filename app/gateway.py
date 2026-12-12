@@ -8,6 +8,7 @@ retry/backoff -> mask sensitive fields -> log (including denials).
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import time
 
@@ -104,10 +105,14 @@ class ToolGateway:
         allow = self.rbac.get("patch_allowlist", [])
         block = self.rbac.get("patch_blocklist", [])
         for e in edits:
-            p = e["path"].replace("\\", "/")
+            raw = e["path"].replace("\\", "/")
+            p = posixpath.normpath(raw)
+            # "collections_app/../tests/x" passed the prefix check before; normalise and refuse escapes.
+            if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw) or p == ".." or p.startswith("../") or p != raw.lstrip("./"):
+                raise Denied(f"patch path '{raw}' is not a plain path inside the workspace")
             if any(b in p for b in block):
                 # New repro tests may be CREATED under tests/repro_*; existing tests can't be edited.
-                if not (p.startswith("tests/test_repro_") and "create" in e):
+                if not (re.fullmatch(r"tests/test_repro_[\w-]+\.py", p) and "create" in e):
                     raise Denied(f"patch touches protected path '{p}' (tests/CI/hidden tests need engineer approval)")
                 continue
             if not any(p.startswith(a) for a in allow):

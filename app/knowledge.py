@@ -130,7 +130,7 @@ UNKNOWNS = {
 # engineer would need before escalating, instead of escalating with nothing.
 UNKNOWNS["_generic"] = [
     {"id": "symptom", "fact": "symptom", "required": True, "ask": "user", "free_text": True,
-     "question": "What exactly happens when it fails: an error message, a blank or spinning page, or something else? If there is an error text, please paste it.",
+     "question": "What exactly happens when it fails (an error message, a blank page, wrong data), and what should happen instead? If there is an error text, please paste it.",
      "why": "the exact failure (error text, status, what the screen shows) is what an engineer searches the logs for",
      "example": "e.g. 'the link opens a page that says Error 404'"},
     {"id": "affected", "fact": "affected_scope", "required": True, "ask": "user", "free_text": True,
@@ -169,6 +169,31 @@ def compose_question(u: dict, facts: dict) -> str:
 
 
 ABSOLUTES = re.compile(r"\b(always|every ?day|every ?time|everyone|everybody|never works|all the time|nothing works|completely broken|for everyone)\b")
+
+
+# Where each component's code lives (used when there is no playbook for it).
+COMPONENT_FILES = {"dashboard": "collections_app/dashboard.py", "dialer": "collections_app/dialer.py",
+                   "notifier": "collections_app/notifier.py", "reports": "collections_app/reports.py"}
+_TERM_STOP = {"customer", "customers", "agent", "agents", "please", "since", "today", "yesterday", "showing", "shows",
+              "there", "their", "every", "everyone", "about", "after", "before", "which", "would", "should", "could",
+              "being", "still", "really", "some", "team", "leads", "page", "working", "system", "issue", "problem",
+              # in every module of this app, so they locate nothing
+              "payment", "payments", "amount", "collection", "collections", "sent", "send"}
+
+
+def search_terms(text: str, facts: dict | None = None) -> list[str]:
+    """Terms to search code and logs for: error codes and quoted text first, then content words
+    reduced to a stem ('unmasked' -> 'mask', 'opening' -> 'open')."""
+    t = f"{text} {(facts or {}).get('symptom', '')}"
+    out = re.findall(r"\b[45]\d\d\b", t) + re.findall(r"['\"]([^'\"]{3,40})['\"]", t)
+    for w in re.findall(r"[a-z]{4,}", t.lower()):
+        if w in _TERM_STOP:
+            continue
+        w = re.sub(r"^un(?=[a-z]{4})", "", w)
+        w = re.sub(r"(ing|ed|es|s)$", "", w) if len(w) > 5 else w
+        if len(w) >= 4 and w not in out:
+            out.append(w)
+    return out[:6]
 
 
 # Duplicate matching compares normalised concepts, not surface words: "not receiving WhatsApp

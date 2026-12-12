@@ -151,6 +151,12 @@ def override(cid: str, body: Override, x_user: str = Header(...)):
     return case(cid)
 
 
+@app.post("/api/cases/{cid}/signoff")
+def signoff(cid: str, x_user: str = Header(...)):
+    _do(P().signoff_pr, cid, x_user)
+    return case(cid)
+
+
 @app.post("/api/cases/{cid}/merge")
 def merge(cid: str, x_user: str = Header(...)):
     _do(P().merge_pr, cid, x_user)

@@ -47,6 +47,19 @@ Stated plainly, so reviewers do not have to discover them.
   the statement onto the field.
 - There are no notification channels beyond the in-app outbox (no email or Slack).
 
+## Issues without a playbook (investigate, reproduce, fix)
+
+Investigation always runs through the read-only integrations (docs, business rules, code search
+and source, logs, database). Reproduction needs a model: offline mode escalates with those findings.
+In Azure mode the large model proposes a hypothesis and a reproducing test; it counts only if the
+runner sees it fail with an assertion on the current code AND two independent reviews by the small
+model (which does not see the proposer's hypothesis) agree that the failure is the reported symptom
+and that the test does not demand behaviour a business rule forbids. Live: the seeded export-masking
+bug was fixed in 6/6 runs; "the dialer hangs up after 10 seconds" (no such bug exists) escalated in
+3/3 runs. Before the review existed, the latter produced a PR that allowed calls at 19:00, against
+the compliance window. Residual risk: the reviews are a model judgement; a PR touching
+rule-governed code therefore also needs the rule owner's sign-off before merge.
+
 ## Request classification (bug / feature / enhancement / config / duplicate)
 
 Probed with 56 phrasings outside the eval set (`tests/test_classification.py` pins the rules found).

@@ -135,6 +135,9 @@ class OfflineReasoner:
                 f["browser"] = b
         if "revers" in t:
             f["mentions_reversal"] = True
+        m = re.search(r"\b(should(?: be| show| have| not)?|expected(?: to)?|supposed to)\b\s+([^.?!]{3,80})", t)
+        if m:
+            f["expected_behaviour"] = f"{m.group(1)} {m.group(2).strip()}"
         if re.search(r"\b(used to work|stopped|no longer|worked before|was working|broke|broken|was fine)\b", t):
             f["nature"] = "broken"
         elif re.search(r"\b(already (have|exists?)|existing|change (to|how)|tweak|extend|also|in addition)\b", t):
@@ -288,20 +291,76 @@ class ClaudeLLM:
         except Exception:
             return question
 
-    def propose_patch(self, case_id, source: str, cause: str, failure: str | None) -> dict:
+    def diagnose(self, case_id, report: dict, path: str, source: str, observations: list[str],
+                 feedback: str | None = None) -> dict:
+        """Hypothesis plus a reproducing test. Only the test runner decides whether it reproduces."""
+        schema = {"type": "object", "additionalProperties": False, "required": ["hypothesis", "repro_test"],
+                  "properties": {"hypothesis": {"type": "string"}, "repro_test": {"type": "string"}}}
+        mod = path.rsplit("/", 1)[-1][:-3]
+        return self._json(case_id, "diagnose", self.settings.model_large,
+                          f"You investigate a reported defect in {path} of a debt-collections app. Use the report, "
+                          "the expected behaviour (from the user or the business rules and docs), the log/DB/code "
+                          "observations and the source.\n- hypothesis: ONE sentence naming the function and what is "
+                          "wrong in it.\n- repro_test: a complete pytest file (ASCII only) that does `from "
+                          f"collections_app import {mod}`, asserts the EXPECTED behaviour the report describes, and "
+                          "therefore FAILS on the current source because of that defect. Use only functions that "
+                          "exist in the source. Assert ONLY the reported behaviour, once: compare parsed values "
+                          "(e.g. read CSV with csv.DictReader), never raw strings, headers, line endings or formatting "
+                          "the report does not mention. Do not test anything the report does not mention.",
+                          json.dumps({"report": report, "observations": observations, "source": source,
+                                      "previous_attempt_problem": feedback}), schema, effort="medium")
+
+    def check_repro(self, case_id, report: dict, rules: list[dict], hypothesis: str, test: str, failure: str = "") -> dict:
+        """Independent check (smaller model, separate call) that a failing test is the REPORTED problem
+        and does not encode behaviour a business rule forbids. Seen live without it: for "the dialer hangs
+        up after 10 seconds" the model wrote a test demanding calls at 19:00 and fixed the 'bug', which
+        would have broken the compliance calling window."""
+        # Per-rule enum, not a free "conflicting_rule" field: seen live, the small model put the rule
+        # the test ENFORCES into that field while its own reason said the test supports the rule.
+        schema = {"type": "object", "additionalProperties": False,
+                  "required": ["shows_reported_problem", "rule_verdicts", "reason"],
+                  "properties": {"shows_reported_problem": {"type": "boolean"}, "reason": {"type": "string"},
+                                 "rule_verdicts": {"type": "array", "items": {
+                                     "type": "object", "additionalProperties": False, "required": ["rule_id", "test_expectation"],
+                                     "properties": {"rule_id": {"type": "string"},
+                                                    "test_expectation": {"type": "string",
+                                                                         "enum": ["enforces_rule", "violates_rule", "unrelated"]}}}}}}
+        return self._json(case_id, "check_repro", self.settings.model_small,
+                          "You review a test that claims to reproduce a user's report. The test asserts the CORRECT "
+                          "behaviour and FAILS on the current code; failure_on_current_code shows what the code does "
+                          "now. shows_reported_problem = true if what the code does now (the failure) is the symptom "
+                          "the user described, even if the test uses its own sample data; false if it is a different "
+                          "symptom (e.g. user: calls drop after 10 seconds; test: calls refused at 19:00), or if the "
+                          "assertion that fails is about formatting, line endings, headers or test setup rather than "
+                          "the reported behaviour. "
+                          "rule_verdicts: for EACH business rule, is the behaviour the test asserts as correct "
+                          "something the rule requires (enforces_rule), something the rule forbids (violates_rule), "
+                          "or unrelated?",
+                          # The proposer's hypothesis is deliberately NOT shown: seen live, its wording ("causing
+                          # calls to be hung up at the window boundary") argued an unrelated test into relevance.
+                          json.dumps({"report": report, "business_rules": rules, "test": test,
+                                      "failure_on_current_code": failure}), schema) | {}
+
+    @staticmethod
+    def violated_rule(chk: dict) -> str | None:
+        return next((v["rule_id"] for v in chk.get("rule_verdicts") or [] if v.get("test_expectation") == "violates_rule"), None)
+
+    def propose_patch(self, case_id, source: str, cause: str, failure: str | None,
+                      path: str = "collections_app/dashboard.py", repro: str | None = None) -> dict:
         schema = {"type": "object", "additionalProperties": False, "required": ["hypothesis", "old", "new", "repro_test"],
                   "properties": {"hypothesis": {"type": "string"}, "old": {"type": "string"},
                                  "new": {"type": "string"}, "repro_test": {"type": "string"}}}
         return self._json(case_id, "propose_patch", self.settings.model_large,
-                          "You fix bugs test-first in collections_app/dashboard.py. Fill the JSON fields exactly:\n"
+                          f"You fix bugs test-first in {path}. Fill the JSON fields exactly:\n"
                           "- hypothesis: ONE sentence naming what is wrong and how the edit fixes it.\n"
                           "- old: one or more complete lines copied VERBATIM from the source (same indentation), "
                           "occurring exactly once. No ellipses, no placeholders, no prose.\n"
                           "- new: the replacement lines, valid Python, smallest change that fixes the cause.\n"
                           "- repro_test: a complete pytest file (ASCII only) that imports `from collections_app import "
-                          "dashboard`, defines at least one `def test_...`, FAILS on the current source and passes "
+                          f"{path.rsplit('/', 1)[-1][:-3]}`, defines at least one `def test_...`, FAILS on the current source and passes "
                           "after the edit.\nNever edit existing tests. If previous_failure is given, fix what it reports.",
-                          json.dumps({"source": source, "cause": cause, "previous_failure": failure}), schema, effort="high")
+                          json.dumps({"source": source, "cause": cause, "previous_failure": failure}
+                                     | ({"reproducing_test_that_must_pass": repro} if repro else {})), schema, effort="high")
 
 
 def patch_problems(source: str, p: dict) -> list[str]:
@@ -341,7 +400,8 @@ class AzureLLM(ClaudeLLM):
     """
     name = "azure"
     # Output caps per purpose: small for extraction/phrasing, room for reasoning on patches.
-    MAX_TOKENS = {"classify_request": 120, "extract_facts": 300, "phrase_question": 200, "tag_evidence": 1200, "propose_patch": 8000}
+    DETERMINISTIC = ("check_repro", "classify_request", "extract_facts")
+    MAX_TOKENS = {"check_repro": 300, "diagnose": 8000, "classify_request": 120, "extract_facts": 300, "phrase_question": 200, "tag_evidence": 1200, "propose_patch": 8000}
     REASONING = ("gpt-oss", "o3", "o4", "gpt-5")
 
     def __init__(self, settings, store: Store):
@@ -406,6 +466,8 @@ class AzureLLM(ClaudeLLM):
                                         "json_schema": {"name": purpose, "strict": True, "schema": self._strict(schema)}}}
             if model.startswith(self.REASONING):
                 body["reasoning_effort"] = "high" if effort == "high" else "low"
+            elif purpose in self.DETERMINISTIC:
+                body["temperature"] = 0
             headers = {"api-key": self.key} if self.key else {"Authorization": f"Bearer {self._bearer()}"}
             r = self.http.post(f"{self.settings.azure_endpoint}/openai/v1/chat/completions", json=body, headers=headers)
             if r.status_code != 200:

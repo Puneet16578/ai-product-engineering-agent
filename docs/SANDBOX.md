@@ -191,6 +191,12 @@ must be *reclassified* once the evidence comes in.
 Ranked by severity. The first four are in how the platform handles the sandbox, and three of
 them undermine claims the project makes.
 
+> **Status (2026-12-12): 7.1 to 7.4 are fixed**, each pinned by a test in `tests/test_investigation.py`.
+> Patch paths are normalised and any escape is denied; a merge releases only the files the branch
+> changed and refuses if the deployed copy changed since the branch was cut; reproducing tests are
+> kept as regression tests and copied into every later workspace; "green" requires tests to have run
+> and passed. The text below is the original finding.
+
 ### 7.1 Critical: the patch path guard can be bypassed with `..`
 
 `gateway._check_patch` checks `path.startswith("collections_app/")` and a substring blocklist,
@@ -265,7 +271,10 @@ it is a fragile definition of passing. **Fix:** require `passed == expected_coun
 ### 7.6 Coverage gaps (what the sandbox cannot demonstrate today)
 
 - **Only two code bugs, both in one 40-line file, both with ready-made playbooks.** Offline mode
-  "fixes" by choosing between pre-written candidates. A novel bug escalates (correctly, but it is not a fix demo).
+  "fixes" by choosing between pre-written candidates. *Update:* issues without a playbook are now
+  investigated through docs, rules, code, logs and the database; in Azure mode the model writes a
+  reproducing test, which must fail on the current code and pass two independent reviews, and the
+  export-masking default above is found and fixed that way (6/6 live runs).
 - **No bug where the logs are the primary evidence.** Dashboard logs are deliberately healthy;
   dialer and notifier evidence comes from config. There is no stack trace to read.
 - **No intermittent or data-dependent bug** (one that shows only for some teams, some rows, or under load).

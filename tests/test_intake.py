@@ -161,7 +161,7 @@ def test_escalation_says_why_and_repeats_what_the_user_said(platform):
     cid = p.create_case("priya", "Payment links sent to customers are not opening.")
     p.post_message(cid, "priya", "It shows an Error 404 page. Only some customers, since yesterday.")
     msg = ai_msgs(p, cid)[-1]
-    assert "don't have an investigation playbook" in msg and "404" in msg and "some customers" in msg
+    assert "playbook" in msg and "could not reproduce" in msg and "404" in msg and "some customers" in msg
     assert "fix attempts" not in msg                                   # none were made, so none are claimed
     report = open(p.store.get_case(cid)["state"]["escalation_report"], encoding="utf-8").read()
     assert "## What the requester reported" in report and "Error 404" in report

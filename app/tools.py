@@ -160,6 +160,10 @@ def workspace_prepare(settings, case_id: str) -> Path:
     ws.mkdir(parents=True)
     shutil.copytree(settings.deployed / "collections_app", ws / "collections_app")
     shutil.copytree(SANDBOX_SRC / "tests", ws / "tests")
+    reg = settings.deployed / "regression_tests"          # repro tests of earlier merged fixes
+    if reg.exists():
+        for f in reg.glob("test_*.py"):
+            shutil.copy2(f, ws / "tests" / f.name)
     _git(ws, "init", "-q")
     _git(ws, "add", "-A")
     _git(ws, "-c", "user.email=agent@sandbox", "-c", "user.name=ai-agent", "commit", "-q", "-m", "base")
@@ -208,7 +212,10 @@ def run_tests(settings, case_id: str, select: list[str] | None = None, extra_dir
     out = proc.stdout + proc.stderr
     passed = re.findall(r"^PASSED (\S+)", out, re.M)
     failed = re.findall(r"^(?:FAILED|ERROR) (\S+)", out, re.M)
-    return {"passed": passed, "failed": failed, "green": proc.returncode == 0, "returncode": proc.returncode,
+    # Exit code 0 alone is not "green": a pytest.ini with --collect-only, or a selection that matches
+    # nothing, also exits 0. Green requires that tests actually ran and passed.
+    return {"passed": passed, "failed": failed, "green": proc.returncode == 0 and bool(passed) and not failed,
+            "returncode": proc.returncode,
             "output": out[-3000:]}
 
 
@@ -233,9 +240,25 @@ def open_pr(settings, case_id: str, title: str, body: str):
 def merge_pr_to_deployed(settings, case_id: str):
     """HUMAN action (engineer role): release the reviewed branch to the deployed copy."""
     ws = settings.workspaces / case_id
-    for f in (ws / "collections_app").glob("*.py"):
-        shutil.copy2(f, settings.deployed / "collections_app" / f.name)
-    return {"released": True}
+    base = _git(ws, "rev-list", "--max-parents=0", "HEAD").stdout.split()[0]
+    changed = [n for n in _git(ws, "diff", "--name-only", base, "HEAD").stdout.split()
+               if n.endswith(".py") and "__pycache__" not in n]
+    norm = lambda s: s.replace("\r\n", "\n")  # noqa: E731
+    # Only files this branch changed are released, and only if nobody released a change to them
+    # since the branch was cut (copying every file used to revert other merged fixes silently).
+    conflicts = [n for n in changed if n.startswith("collections_app/") and (settings.deployed / n).exists()
+                 and norm((settings.deployed / n).read_text(encoding="utf-8")) != norm(_git(ws, "show", f"{base}:{n}").stdout)]
+    if conflicts:
+        raise ToolError(f"{', '.join(conflicts)} changed in the deployed code after this branch was cut; "
+                        "the PR must be rebased and re-tested before release")
+    released, kept = [], []
+    for n in changed:
+        if n.startswith("collections_app/"):
+            shutil.copy2(ws / n, settings.deployed / n); released.append(n)
+        elif n.startswith("tests/test_repro_"):
+            reg = settings.deployed / "regression_tests"; reg.mkdir(exist_ok=True)
+            shutil.copy2(ws / n, reg / Path(n).name); kept.append(n)
+    return {"released": released, "regression_tests_kept": kept}
 
 
 def reset_deployed(settings):
@@ -246,7 +269,7 @@ def reset_deployed(settings):
 
 TOOL_FUNCS = {
     "search_logs": search_logs, "query_db": query_db, "read_config": read_config, "read_rules": read_rules,
-    "deploy_history": deploy_history, "job_runs": job_runs, "code_search": code_search,
+    "deploy_history": deploy_history, "job_runs": job_runs, "code_search": code_search, "read_source": read_source,
     "call_sandbox_api": call_sandbox_api, "agent_activity": agent_activity,
     "workspace_write": workspace_write, "run_tests": run_tests, "open_pr": open_pr,
 }
