@@ -44,6 +44,21 @@ ant auth login            # or: export ANTHROPIC_API_KEY=...
 export LLM_MODE=anthropic # MODEL_LARGE=claude-opus-5-5, MODEL_SMALL=claude-haiku-5-5 by default
 ```
 
+**Azure AI Foundry** (no API key: signs in with your `az login` session; your account needs the
+*Cognitive Services OpenAI User* role on the resource):
+
+```bash
+az login
+export AZURE_AI_ENDPOINT=https://<your-resource>.cognitiveservices.azure.com
+export LLM_BUDGET_USD=2.0   # hard cap on estimated spend; past it the offline reasoner answers
+# deployment names: MODEL_SMALL=gpt-4.1-mini (extraction, tagging), MODEL_LARGE=gpt-oss-120b (patches)
+```
+
+Cost controls in Azure mode: per-task output caps, evidence tagging on the small model and only when
+the code-computed evidence is not already decisive, LLM rewording only for fixed catalogue questions,
+LLM-extracted facts accepted only if grounded in the user's words. Measured on the 21-case eval suite:
+21/21 passed for about $0.005 in total.
+
 If an LLM call fails, the platform falls back to the offline reasoner and logs the fallback.
 
 ## Demo walkthrough (UI)

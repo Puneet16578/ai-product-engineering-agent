@@ -8,9 +8,12 @@ Stated plainly, so reviewers do not have to discover them.
   with evidence evaluators. A problem about an unseen component (for example payment links) is
   correctly *not* diagnosed: the case escalates or asks for triage instead. It is still not
   handled the way a strong LLM could handle it.
-- **LLM mode is implemented but has not been evaluated in this submission.** No API key was
-  available while building. `ClaudeLLM` (JSON-schema outputs, consistency re-tagging, cost
-  tracing, offline fallback) is wired in. All reported numbers are for offline mode.
+- **LLM mode has been evaluated only with small Azure models** (gpt-4.1-mini, gpt-oss-120b; 21/21
+  eval cases, about $0.005). Claude mode (`ClaudeLLM`) is wired in but untested. The numbers in
+  `evals/results/` are for offline mode. Two failure modes seen live and now guarded: the small model
+  invented facts to fill slots (LLM facts must now be grounded in the user's words), and its evidence
+  re-tagging disagreed with itself and overrode a measured fingerprint (it now runs only when the
+  code-computed evidence is not decisive).
 - The eval suite is small (21 cases) and was written by the same author as the system, so the
   near-perfect scores show that the designed behaviour works, not that it generalises. The
   ablations and the unseen cases are the more honest signal.

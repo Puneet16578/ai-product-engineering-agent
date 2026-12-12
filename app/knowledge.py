@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -73,9 +74,13 @@ SYMPTOM_FILTER = {  # cheap first pass: which causes are plausible for the sympt
 UNKNOWNS = {
     "dashboard": [
         {"id": "metric_date", "fact": "date", "required": True, "ask": "user",
-         "question": "Which number looks wrong (daily total, monthly total, per agent?) and for which date?"},
+         "question": "Which number looks wrong (daily total, monthly total, per agent?) and for which date?",
+         "why": "totals are computed per day, so I need the exact date to recompute it from the payments table",
+         "example": "e.g. 'the daily total for 11 Dec'"},
         {"id": "expected", "fact": "direction", "required": True, "ask": "user",
          "question": "What number did you expect, and where does that figure come from (bank statement, finance report, another screen)? Is the dashboard higher or lower?",
+         "why": "whether the dashboard is higher or lower than your reference rules out half of the possible causes",
+         "example": "e.g. 'about 38,000 lower than the bank statement'",
          "predicted": [
              {"answer": "lower than the bank statement", "tags": [("tz_boundary", 1, "weak"), ("late_sync", 1, "weak")]},
              {"answer": "higher than finance", "tags": [("reversal_double_count", 1, "weak")]},
@@ -97,16 +102,61 @@ UNKNOWNS = {
          "question": "Is it all customers or a specific template?"},
     ],
     "productivity": [
-        {"id": "pm_metric", "fact": "target_metric", "required": True, "ask": "user",
+        {"id": "pm_metric", "fact": "target_metric", "required": True, "ask": "user", "free_text": True,
          "question": "Which outcome matters most to leadership here (calls per hour, promise-to-pay rate, amount collected), and what target would count as success?"},
-        {"id": "pm_scope", "fact": "teams_in_scope", "required": True, "ask": "user",
+        {"id": "pm_scope", "fact": "teams_in_scope", "required": True, "ask": "user", "free_text": True,
          "question": "Which teams are in scope, and is there a deadline or budget constraint?"},
     ],
     "reports": [
-        {"id": "pm_need", "fact": "report_need", "required": True, "ask": "user",
+        {"id": "pm_need", "fact": "report_need", "required": True, "ask": "user", "free_text": True,
          "question": "Which report do you need to download, who uses it, and what decision does it support?"},
     ],
 }
+
+
+# Used when the component has no investigation playbook (e.g. "payment links"): gather what an
+# engineer would need before escalating, instead of escalating with nothing.
+UNKNOWNS["_generic"] = [
+    {"id": "symptom", "fact": "symptom", "required": True, "ask": "user", "free_text": True,
+     "question": "What exactly happens when it fails: an error message, a blank or spinning page, or something else? If there is an error text, please paste it.",
+     "why": "the exact failure (error text, status, what the screen shows) is what an engineer searches the logs for",
+     "example": "e.g. 'the link opens a page that says Error 404'"},
+    {"id": "affected", "fact": "affected_scope", "required": True, "ask": "user", "free_text": True,
+     "question": "Who is affected (everyone, or only some customers, teams or devices) and since when?",
+     "why": "whether everyone or only some people are affected separates an outage from a data or configuration problem",
+     "example": "e.g. 'only customers on Android, since this morning'"},
+]
+
+
+def compose_question(u: dict, facts: dict) -> str:
+    """Ask only for what is still missing, and refer to what the user already told us."""
+    uid = u["id"]
+    if uid == "metric_date":
+        src = facts.get("expected_source")
+        if src:
+            ref = {"finance": "the finance figure", "excel": "the Excel sheet"}.get(src, f"the {src}")
+            return f"For which date doesn't the dashboard match {ref}, and is it the daily total, the monthly total or a per-agent figure?"
+        if facts.get("direction"):
+            return f"You said the dashboard is {facts['direction']} than expected. For which date, and which figure (daily total, monthly total, per agent)?"
+        return u["question"]
+    if uid == "expected":
+        src = facts.get("expected_source")
+        ref = {"finance": "the finance figure", "excel": "the Excel sheet"}.get(src, f"the {src}") if src else "the figure you expected"
+        q = f"Is the dashboard higher or lower than {ref}"
+        q += ", and by roughly how much?" if not facts.get("amount") else "?"
+        if not src:
+            q += " Where does your expected figure come from (bank statement, finance report, another screen)?"
+        if facts.get("date"):
+            q = f"On {facts['date']}, " + q[0].lower() + q[1:]
+        return q
+    if uid == "affected" and facts.get("since"):
+        return "Who is affected: everyone, or only some customers, teams or devices?"
+    if uid == "affected" and facts.get("affected_scope"):
+        return "Since when has this been happening?"
+    return u["question"]
+
+
+ABSOLUTES = re.compile(r"\b(always|every ?day|every ?time|everyone|everybody|never works|all the time|nothing works|completely broken|for everyone)\b")
 
 
 def detect_component(text: str) -> str | None:
@@ -158,6 +208,7 @@ def eval_dashboard(t, facts: dict, today: str) -> list[dict]:
         early = sum(r["amount"] - (r["reversed_amount"] if r["reversed"] else 0) for r in day if ist_hhmm(r["ts"]) < "05:30")
         full_rev = sum(r["amount"] for r in day if r["reversed"] and r["reversed_amount"] >= r["amount"])
         gap = round(api["value"] - source, 2)
+        facts["_measured"] = {"date": date, "dashboard": api["value"], "source": source, "gap": gap}
         fact = (f"Dashboard API total for {date} = {api['value']:,.0f}; direct query on payments (IST day, net of "
                 f"reversals) = {source:,.0f}; gap = {gap:,.0f}")
         if abs(gap) < 1:

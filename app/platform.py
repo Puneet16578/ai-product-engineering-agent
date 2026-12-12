@@ -1,4 +1,4 @@
-﻿"""Case orchestrator: a supervisor running each case over the policy-defined
+"""Case orchestrator: a supervisor running each case over the policy-defined
 state graph, plus the specialist agents (Intake, Investigator, Fixer, PM,
 Follow-up) as stage handlers.
 
@@ -230,20 +230,42 @@ class Platform:
         facts = self.llm.extract_facts(text, self.settings.today, case_id=cid)
         pending = st.get("pending") or {}
         if pending.get("kind") == "confirmation":
+            # Record what the reply says ("It's for 11 Dec") before reading it as yes/no, so a reopened
+            # investigation works from the corrected facts.
+            for k, v in facts.items():
+                if not k.startswith("_"):
+                    self._add_fact(case, k, v, f"user:{user}", text=f"{user}: {text}")
             return self._confirmation_reply(case, user, text, n_before)
+        if pending.get("kind") == "question" and facts.get("_clarify"):
+            # The user asked us something ("what do you mean?"): explain, keep the question open.
+            self._explain_pending(case, pending)
+            self.store.save_case(case)
+            return self.store.messages(cid)[n_before:]
+        before = self._facts_of(st)
         for k, v in facts.items():
             if not k.startswith("_"):
                 self._add_fact(case, k, v, f"user:{user}", text=f"{user}: {text}")
         if pending.get("kind") == "question":
             for uid in pending.get("unknowns", []):
-                rec = next(a for a in st["asked"] if a["unknown_id"] == uid and a.get("answer") is None)
+                rec = self._asked_rec(st, uid)
                 u = self._unknown(st, uid)
+                if rec is None:
+                    continue
                 rec["answer"] = text
-                if u and u["fact"] not in self._facts_of(st):
-                    if facts.get("_unknown"):
-                        st["assumptions"].append(f"User does not know: {u['question']}")
-                    elif len(pending["unknowns"]) == 1 or u["fact"].startswith(("target", "teams", "report")):
-                        self._add_fact(case, u["fact"], text, f"user:{user}", confidence="medium")
+                rec.setdefault("replies", []).append(text)
+                if not u or u["fact"] in self._facts_of(st):
+                    rec["resolved"] = True
+                elif facts.get("_unknown"):
+                    rec["resolved"] = True
+                    st["assumptions"].append(f"User does not know: {u['question'] if u else rec['question']}")
+                elif u.get("free_text"):
+                    self._add_fact(case, u["fact"], text, f"user:{user}", confidence="medium")
+                    rec["resolved"] = True
+                else:
+                    # The reply did not contain this piece (partial or vague answer): keep it open so
+                    # intake can follow up once, instead of treating the question as answered.
+                    rec["resolved"] = False
+                    self.store.event(cid, "intake", "answer_incomplete", {"unknown": uid, "reply": text})
             st["pending"] = None
             case["status"] = "open"
             self._close_commitments(case, "answers from requester")
@@ -254,6 +276,8 @@ class Platform:
                 self.store.event(cid, user, "reopen_requested", {"text": text})
         elif case["stage"] == "follow_up" or case["status"] != "waiting":
             case["status"] = "open"
+        if pending.get("kind") != "question" and case["stage"] != "intake" and st.get("intake_init"):
+            self._acknowledge_changes(case, before, facts)
         self._rescore(case, f"new information from {user}")
         self.store.save_case(case)
         self._run(case)
@@ -526,9 +550,65 @@ class Platform:
                              {"facts": self._facts_of(st), "dropped": st["dropped"]})
 
     def _unknown(self, st, uid):
-        for u in kb.UNKNOWNS.get(st["component"] or "", []) + [self._nature_unknown()]:
+        for u in kb.UNKNOWNS.get(st["component"] or "", []) + kb.UNKNOWNS["_generic"] + [self._nature_unknown()]:
             if u["id"] == uid:
                 return u
+        return None
+
+    @staticmethod
+    def _asked_rec(st, uid):
+        recs = [a for a in st["asked"] if a["unknown_id"] == uid]
+        return recs[-1] if recs else None
+
+    def _explain_pending(self, case, pending):
+        st = case["state"]
+        lines = ["Sure, here is what I'm after and why:"]
+        for uid in pending.get("unknowns", []):
+            u = self._unknown(st, uid) or {}
+            rec = self._asked_rec(st, uid) or {}
+            why = u.get("why", "it changes what I check next")
+            ex = f" ({u['example']})" if u.get("example") else ""
+            lines.append(f"- {rec.get('question', u.get('question', uid))}\n  I need this because {why}{ex}. "
+                         "If you don't know, just say so and I'll work from the data.")
+        self.store.event(case["id"], "intake", "clarification_given", {"unknowns": pending.get("unknowns", [])})
+        self._say(case, "\n".join(lines), {"pending": "question"})
+
+    def _acknowledge_changes(self, case, before, facts):
+        """A user fact changed after intake (a correction): say so, and test it against the evidence."""
+        st = case["state"]
+        now_f = self._facts_of(st)
+        changed = [(k, before.get(k), now_f.get(k)) for k in ("date", "direction", "amount", "expected_source")
+                   if k in facts and before.get(k) is not None and before.get(k) != now_f.get(k)]
+        if not changed:
+            return
+        fmt = lambda v: f"{v:,.0f}" if isinstance(v, float) else str(v)  # noqa: E731
+        msg = "Noted, I've updated: " + "; ".join(f"{k} {fmt(a)} -> {fmt(b)}" for k, a, b in changed) + "."
+        clash = self._contradiction(st)
+        if clash:
+            msg += " " + clash
+        elif st.get("measured") and "date" in [c[0] for c in changed] and now_f.get("date") != st["measured"]["date"]:
+            msg += (f" My investigation covered {st['measured']['date']}; the change you describe is for "
+                    f"{now_f['date']}, so I've flagged it for the engineer reviewing this case.")
+        self.store.event(case["id"], case["requester"], "user_correction",
+                         {"changed": [{"key": k, "old": a, "new": b} for k, a, b in changed]})
+        self._say(case, msg)
+
+    def _contradiction(self, st) -> str | None:
+        """Compare what the user claims (higher/lower, amount) with what the data measured."""
+        m, f = st.get("measured"), self._facts_of(st)
+        if not m or f.get("date", m["date"]) != m["date"] or abs(m["gap"]) < 1:
+            return None
+        data_dir = "higher" if m["gap"] > 0 else "lower"
+        ref = self._source_phrase(f.get("expected_source")) or "your figure"
+        if f.get("direction") in ("higher", "lower") and f["direction"] != data_dir:
+            return (f"That doesn't match the data: you said the dashboard is {f['direction']} than {ref}, but for "
+                    f"{m['date']} it shows {m['dashboard']:,.0f} while the payments table gives {m['source']:,.0f}, "
+                    f"so it is {data_dir} by {abs(m['gap']):,.0f}. I'm going with the data; if you were looking at a "
+                    "different date or screen, tell me and I'll re-check.")
+        amt = f.get("amount")
+        if isinstance(amt, (int, float)) and amt and abs(abs(m["gap"]) - amt) > 0.25 * amt:
+            return (f"You mentioned a difference of about {amt:,.0f}, but the gap I measured for {m['date']} is "
+                    f"{abs(m['gap']):,.0f}. The rest may come from another source or date; worth checking your reference.")
         return None
 
     @staticmethod
@@ -543,17 +623,29 @@ class Platform:
         predicted answers could change the decision (or required facts)."""
         st = case["state"]
         facts = self._facts_of(st)
-        asked = {a["unknown_id"] for a in st["asked"]}
         unknowns = list(kb.UNKNOWNS.get(st["component"] or "", []))
         if stage == "intake":
             unknowns = [u for u in unknowns if not u["id"].startswith("pm_")]
             if not st["committed"] and case["top_type"] not in ("bug", "config") and not st["component"]:
                 unknowns.append(self._nature_unknown())
+            if case["top_type"] == "bug" and st["component"] not in kb.EVALUATORS and case["relation"] == "new":
+                unknowns += kb.UNKNOWNS["_generic"]   # no playbook: still gather what an engineer needs
         else:
             unknowns = [u for u in unknowns if u["id"].startswith("pm_")]
         cands = []
         for u in unknowns:
-            if u["fact"] in facts or u["id"] in asked or u["id"] in st["dropped"]:
+            if u["fact"] in facts or u["id"] in st["dropped"]:
+                continue
+            rec = self._asked_rec(st, u["id"])
+            if rec is not None:
+                if rec.get("resolved", True):
+                    continue
+                if rec.get("followups", 0) >= 1:      # asked twice already: stop, record the gap
+                    note = f"Could not get '{u['fact']}' from the requester after a follow-up; proceeding without it"
+                    if note not in st["assumptions"]:
+                        st["assumptions"].append(note)
+                    continue
+                cands.append((200, u))                # follow up on a partial / vague answer first
                 continue
             if u["ask"] == "tool" and self.settings.tools_first:
                 self._answer_with_tool(case, u)
@@ -619,22 +711,64 @@ class Platform:
         if challenge:
             lines.append(challenge)
         known = self._facts_of(st)
+        user_facts = [f for f in st["facts"] if f["source"].startswith("user:") and not f.get("superseded_by")
+                      and f["key"] in self.SUMMARY_KEYS
+                      and not (f["key"] == "symptom" and st["component"] in kb.EVALUATORS)]
+        if user_facts:
+            lines.append("So far I have: " + "; ".join(self._fact_phrase(f["key"], f["value"]) for f in user_facts) + ".")
         tool_facts = [f for f in st["facts"] if f["source"].startswith("tool:") and not f.get("superseded_by")]
-        if tool_facts:
+        if tool_facts and not st.get("tool_facts_shown"):
+            st["tool_facts_shown"] = True
             lines.append("I checked first: " + "; ".join(f"{f['key']}: {f['value']}" for f in tool_facts) + ".")
         for q in questions:
-            text = q["question"]
-            if isinstance(self.llm, ClaudeLLM):
+            rec = self._asked_rec(st, q["id"])
+            followup = rec is not None and rec.get("resolved") is False
+            text = kb.compose_question(q, known)
+            # Only fixed catalogue wording is sent for rephrasing: composed questions are already specific,
+            # and a rewrite can drop a required part (seen live: "higher or lower" lost). Saves calls too.
+            if isinstance(self.llm, ClaudeLLM) and text == q["question"] and not followup:
                 text = self.llm.phrase_question(case["id"], text, json.dumps(known, default=str))
-            st["asked"].append({"unknown_id": q["id"], "question": text, "answer": None, "ts": now()})
+            if followup:
+                text = f"One thing is still missing. {text}" + (f" ({q['example']})" if q.get("example") else "")
+                rec.update(question=text, answer=None, resolved=None, followups=rec.get("followups", 0) + 1)
+            else:
+                st["asked"].append({"unknown_id": q["id"], "question": text, "answer": None, "ts": now()})
             lines.append(f"- {text}")
         self.store.event(case["id"], "intake", "questions_asked", {"unknowns": [q["id"] for q in questions]})
         self._add_commitment(case, "information", "answers from requester", "requester", 24)
         self._wait(case, {"kind": "question", "unknowns": [q["id"] for q in questions]}, "\n".join(lines))
 
+    SUMMARY_KEYS = ("date", "direction", "amount", "expected_source", "team", "since", "affected_scope", "symptom")
+
+    @staticmethod
+    def _source_phrase(src):
+        return {"bank statement": "the bank statement", "finance": "the finance figure", "report": "the report",
+                "excel": "the Excel sheet"}.get(src, src)
+
+    @staticmethod
+    def _fact_phrase(k, v):
+        if k == "direction":
+            return f"dashboard is {v} than expected"
+        if k == "amount" and isinstance(v, (int, float)):
+            return f"difference about {v:,.0f}"
+        if k == "expected_source":
+            return f"compared with {Platform._source_phrase(v)}"
+        return f"{k.replace('_', ' ')}: {v}"
+
     def _challenge(self, case) -> str | None:
         st = case["state"]
         t = st["original_text"].lower()
+        m = kb.ABSOLUTES.search(t)
+        if m and not st.get("absolute_challenged"):
+            st["absolute_challenged"] = True
+            evidence = ""
+            if st["component"]:
+                d = self._tool(case, "intake", "search_logs", service=st["component"], contains="error")
+                if d is not None and d["count"] == 0:
+                    evidence = f" The {st['component']} logs show no errors in this period, so it isn't failing outright."
+            self.store.event(case["id"], "intake", "claim_challenged", {"claim": m.group(0)})
+            return (f"You said \"{m.group(0)}\". I'll treat that as something to verify rather than assume.{evidence} "
+                    "One concrete example will let me check it against the data.")
         if st["component"] == "notifier" and "not receiving" in t:
             d = self._tool(case, "intake", "search_logs", service="notifier", event="whatsapp_send_failed")
             if d is not None and d["count"] == 0:
@@ -744,6 +878,13 @@ class Platform:
                 st["assumptions"].append(note)
         t = lambda tool, **a: self._tool(case, "investigator", tool, **a)  # noqa: E731
         tags = evaluator(t, facts, self.settings.today)
+        if facts.get("_measured"):
+            st["measured"] = facts["_measured"]
+            clash = self._contradiction(st)
+            if clash and clash not in st["assumptions"]:
+                st["assumptions"].append(clash)
+                self.store.event(case["id"], "investigator", "user_claim_contradicted", {"measured": st["measured"]})
+                self._say(case, clash)
         tags = self._llm_retag(case, tags)
         self._add_tags(case, tags)
         for tg in tags:
@@ -773,6 +914,14 @@ class Platform:
         if not isinstance(self.llm, ClaudeLLM) or not tags:
             return tags
         st = case["state"]
+        decisive = [t for t in tags if t["dir"] > 0 and t["strength"] == "strong" and t["source"] != "user"]
+        if decisive:
+            # A code-computed, quantitative match (e.g. "gap equals the reversed payments") already
+            # decides it. Seen live: a small model re-tagging this disagreed with itself and blocked a
+            # correct diagnosis. The model is consulted only when the evidence is not decisive.
+            self.store.event(case["id"], "investigator", "llm_retag_skipped",
+                             {"reason": "decisive tool evidence", "evidence": decisive[0]["text"][:160]})
+            return tags
         obs = [t["text"] for t in tags]
         runs = []
         try:

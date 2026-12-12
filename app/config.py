@@ -19,10 +19,21 @@ class Settings:
         self.workspaces = self.runtime / "workspaces"      # agent branches
         self.artifacts = self.runtime / "artifacts"        # PRs, escalation reports
         self.today = os.environ.get("SANDBOX_TODAY", "2026-12-12")
-        # LLM: "offline" (deterministic reasoner, default) or "anthropic"
-        self.llm_mode = os.environ.get("LLM_MODE", "anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "offline")
-        self.model_large = os.environ.get("MODEL_LARGE", "claude-opus-5-5")
-        self.model_small = os.environ.get("MODEL_SMALL", "claude-haiku-5-5")
+        # LLM: "offline" (deterministic reasoner, default), "anthropic", or "azure" (Azure AI Foundry
+        # deployments, Entra ID sign-in through the Azure CLI; no API key needed).
+        self.azure_endpoint = os.environ.get("AZURE_AI_ENDPOINT", "").rstrip("/")
+        default_mode = ("azure" if self.azure_endpoint else
+                        "anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "offline")
+        self.llm_mode = os.environ.get("LLM_MODE", default_mode)
+        azure = self.llm_mode == "azure"
+        # Defaults are the Azure *deployment names* in azure mode.
+        self.model_large = os.environ.get("MODEL_LARGE", "gpt-oss-120b" if azure else "claude-opus-5-5")
+        self.model_small = os.environ.get("MODEL_SMALL", "gpt-4.1-mini" if azure else "claude-haiku-5-5")
+        # Evidence tagging runs N times per investigation (consistency check): on a credit budget it
+        # uses the small model.
+        self.model_tagging = os.environ.get("MODEL_TAGGING", self.model_small if azure else self.model_large)
+        # Hard spending cap (estimated USD, summed from llm_calls). Past it, the offline reasoner answers.
+        self.llm_budget_usd = float(os.environ.get("LLM_BUDGET_USD", "2.0"))
         # Feature switches used by ablation evals
         self.tools_first = os.environ.get("TOOLS_FIRST", "1") == "1"
         self.stopping_rule = os.environ.get("STOPPING_RULE", "1") == "1"
