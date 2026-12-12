@@ -43,7 +43,7 @@ def test_request_is_not_run_through_bug_evaluators(platform):
 def test_no_evidence_asks_how_to_route_instead_of_defaulting_to_bug(platform):
     cid = platform.create_case("ops_head", "Hindi voice bots for reminders.")
     msg = [m["text"] for m in platform.store.messages(cid) if m["role"] == "assistant"][-1]
-    assert "used to work" in msg and "already have" in msg and "don't have yet" in msg
+    assert "used to work" in msg and "already have" in msg and "don't have today" in msg
     platform.post_message(cid, "ops_head", "We don't have anything like this, it would be new.")
     assert platform.store.get_case(cid)["top_type"] == "feature"
 

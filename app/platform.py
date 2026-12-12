@@ -24,6 +24,7 @@ from .config import SANDBOX_SRC, Settings
 from .db import Store, new_id, now
 from .gateway import ToolGateway
 from .llm import ClaudeLLM, make_llm, patch_problems
+from . import voice
 from .policy import load_policy, load_rbac
 from .tools import (ToolError, merge_pr_to_deployed, reset_deployed, workspace_diff, workspace_prepare,
                     workspace_reset_file)
@@ -161,6 +162,26 @@ class Platform:
                 fid = f"E{len(st['tags']) + 1}"
                 st["tags"].append(dict(t, fact_id=fid))
                 seen.add((t["target"], t["text"]))
+
+    def _name(self, case) -> str:
+        try:
+            return voice.first_name(self.user(case["requester"]).get("display"), case["requester"])
+        except PlatformError:
+            return case["requester"]
+
+    def _display_name(self, user: str) -> str:
+        try:
+            return voice.first_name(self.user(user).get("display"), user)
+        except PlatformError:
+            return user
+
+    def _greet(self, case) -> str:
+        """'Thanks for raising this, Priya.' on the first message to the requester only."""
+        st = case["state"]
+        if st.get("greeted"):
+            return ""
+        st["greeted"] = True
+        return voice.greeting(self._name(case))
 
     def _say(self, case, text, meta=None):
         self.store.message(case["id"], "ai", "assistant", text, meta)
@@ -354,7 +375,7 @@ class Platform:
             seen[key] = seen.get(key, 0) + 1
             if seen[key] > 4:   # agent going in circles -> stop, summarise, escalate
                 self.store.event(case["id"], "supervisor", "loop_detected", {"stage": key})
-                self._wait(case, {"kind": "triage"}, f"I'm going in circles at '{key}', so I've stopped and flagged this for a human.")
+                self._wait(case, {"kind": "triage"}, voice.STUCK)
                 break
             if case["status"] in ("waiting", "closed"):
                 break
@@ -402,8 +423,7 @@ class Platform:
             return None
         if row and row["status"] == "rejected" and row["version"] == version:
             self._wait(case, {"kind": "rejected", "approval_id": row["id"]},
-                       f"The {kind} approval was rejected by {row['decided_by']}: {row['reason']}. "
-                       "Tell me what should change and I will revise it.")
+                       voice.rejected(self._display_name(row["decided_by"]), row["reason"]))
             return None
         role_sets = self._required_roles(case, t)
         aid = new_id("APR")
@@ -416,7 +436,7 @@ class Platform:
             self.store.notify(case["id"], "approval_request", f"Approval needed ({kind}): {payload.get('summary')}", to_role=rs[0])
         self._add_commitment(case, "approval", f"approval {aid}", role_sets[0][0], 24)
         self._wait(case, {"kind": "approval", "approval_id": aid},
-                   f"Waiting for approval from {' + '.join('/'.join(r) for r in role_sets)}: {payload.get('summary')}")
+                   voice.waiting_for_approval(voice.roles(role_sets), kind))
         return None
 
     def _required_roles(self, case, t) -> list[list[str]]:
@@ -565,8 +585,7 @@ class Platform:
             if "nature" not in {a["unknown_id"] for a in st["asked"]}:
                 questions = [self._nature_unknown()]
             else:
-                self._wait(case, {"kind": "triage"}, "I can't classify this confidently. A product owner or engineer "
-                                                     "can set the type (override) and I'll continue from there.")
+                self._wait(case, {"kind": "triage"}, voice.NOT_SURE)
                 return
         if questions:
             st["budgets"]["question_rounds"] += 1
@@ -609,14 +628,13 @@ class Platform:
                    if k in facts and before.get(k) is not None and before.get(k) != now_f.get(k)]
         if not changed:
             return
-        fmt = lambda v: f"{v:,.0f}" if isinstance(v, float) else str(v)  # noqa: E731
-        msg = "Noted, I've updated: " + "; ".join(f"{k} {fmt(a)} -> {fmt(b)}" for k, a, b in changed) + "."
+        msg = voice.correction(changed)
         clash = self._contradiction(st)
         if clash:
             msg += " " + clash
         elif st.get("measured") and "date" in [c[0] for c in changed] and now_f.get("date") != st["measured"]["date"]:
-            msg += (f" My investigation covered {st['measured']['date']}; the change you describe is for "
-                    f"{now_f['date']}, so I've flagged it for the engineer reviewing this case.")
+            msg += (f" I had already checked {voice.day(st['measured']['date'])}; since you mean {voice.day(now_f['date'])}, "
+                    "I've flagged it for the engineer reviewing this case.")
         self.store.event(case["id"], case["requester"], "user_correction",
                          {"changed": [{"key": k, "old": a, "new": b} for k, a, b in changed]})
         self._say(case, msg)
@@ -629,21 +647,21 @@ class Platform:
         data_dir = "higher" if m["gap"] > 0 else "lower"
         ref = self._source_phrase(f.get("expected_source")) or "your figure"
         if f.get("direction") in ("higher", "lower") and f["direction"] != data_dir:
-            return (f"That doesn't match the data: you said the dashboard is {f['direction']} than {ref}, but for "
-                    f"{m['date']} it shows {m['dashboard']:,.0f} while the payments table gives {m['source']:,.0f}, "
-                    f"so it is {data_dir} by {abs(m['gap']):,.0f}. I'm going with the data; if you were looking at a "
-                    "different date or screen, tell me and I'll re-check.")
+            return (f"One thing doesn't add up: you said the dashboard is {f['direction']} than {ref}, but for "
+                    f"{voice.day(m['date'])} it shows {voice.money(m['dashboard'])} while the payment records add up to "
+                    f"{voice.money(m['source'])}, so it's actually {data_dir} by {voice.money(abs(m['gap']))}. I'll go with the "
+                    "data for now. If you were looking at a different date or screen, just tell me and I'll check again.")
         amt = f.get("amount")
         if isinstance(amt, (int, float)) and amt and abs(abs(m["gap"]) - amt) > 0.25 * amt:
-            return (f"You mentioned a difference of about {amt:,.0f}, but the gap I measured for {m['date']} is "
-                    f"{abs(m['gap']):,.0f}. The rest may come from another source or date; worth checking your reference.")
+            return (f"You mentioned a difference of about {voice.money(amt)}, but the gap I measured for {voice.day(m['date'])} "
+                    f"is {voice.money(abs(m['gap']))}. The rest may come from another date or source, so it's worth "
+                    "double-checking the figure you're comparing with.")
         return None
 
     @staticmethod
     def _nature_unknown():
         return {"id": "nature", "fact": "nature", "required": False, "ask": "user",
-                "question": "To route this correctly: is it (a) something that used to work and is now broken, "
-                            "(b) a change to something you already have, or (c) a capability you don't have yet?",
+                "question": voice.NATURE_QUESTION,
                 "why": "a broken feature goes to investigation, a change or new capability goes to product planning",
                 "example": "e.g. 'it used to work until last week' or 'we don't have this today'",
                 "predicted": [{"answer": "used to work", "tags": [("__type_bug", 1, "strong")]},
@@ -768,12 +786,20 @@ class Platform:
         user_facts = [f for f in st["facts"] if f["source"].startswith("user:") and not f.get("superseded_by")
                       and f["key"] in self.SUMMARY_KEYS
                       and not (f["key"] == "symptom" and st["component"] in kb.EVALUATORS)]
+        greet = self._greet(case)
+        if greet:
+            lines.insert(0, greet)
         if user_facts:
-            lines.append("So far I have: " + "; ".join(self._fact_phrase(f["key"], f["value"]) for f in user_facts) + ".")
+            said = voice.facts_sentence({f["key"]: f["value"] for f in user_facts})
+            if said:
+                lines.append(said)
         tool_facts = [f for f in st["facts"] if f["source"].startswith("tool:") and not f.get("superseded_by")]
         if tool_facts and not st.get("tool_facts_shown"):
             st["tool_facts_shown"] = True
-            lines.append("I checked first: " + "; ".join(f"{f['key']}: {f['value']}" for f in tool_facts) + ".")
+            checked = voice.checked_sentence(tool_facts, st["component"])
+            if checked:
+                lines.append(checked)
+        asks, any_followup = [], False
         for q in questions:
             rec = self._asked_rec(st, q["id"])
             followup = rec is not None and rec.get("resolved") is False
@@ -783,14 +809,16 @@ class Platform:
             if isinstance(self.llm, ClaudeLLM) and text == q["question"] and not followup:
                 text = self.llm.phrase_question(case["id"], text, json.dumps(known, default=str))
             if followup:
-                text = f"One thing is still missing. {text}" + (f" ({q['example']})" if q.get("example") else "")
+                any_followup = True
+                text = text + (f" (for example, {q['example'].removeprefix('e.g. ')})" if q.get("example") else "")
                 rec.update(question=text, answer=None, resolved=None, followups=rec.get("followups", 0) + 1)
             else:
                 st["asked"].append({"unknown_id": q["id"], "question": text, "answer": None, "ts": now()})
-            lines.append(f"- {text}")
+            asks.append(text)
+        lines.append(voice.questions(asks, followup=any_followup))
         self.store.event(case["id"], "intake", "questions_asked", {"unknowns": [q["id"] for q in questions]})
         self._add_commitment(case, "information", "answers from requester", "requester", 24)
-        self._wait(case, {"kind": "question", "unknowns": [q["id"] for q in questions]}, "\n".join(lines))
+        self._wait(case, {"kind": "question", "unknowns": [q["id"] for q in questions]}, "\n\n".join(lines))
 
     SUMMARY_KEYS = ("date", "direction", "amount", "expected_source", "team", "since", "affected_scope", "symptom")
 
@@ -819,14 +847,15 @@ class Platform:
             if st["component"]:
                 d = self._tool(case, "intake", "search_logs", service=st["component"], contains="error")
                 if d is not None and d["count"] == 0:
-                    evidence = f" The {st['component']} logs show no errors in this period, so it isn't failing outright."
+                    evidence = f" I checked the {st['component']} logs and there are no errors in this period, so it isn't failing completely."
             self.store.event(case["id"], "intake", "claim_challenged", {"claim": m.group(0)})
-            return (f"You said \"{m.group(0)}\". I'll treat that as something to verify rather than assume.{evidence} "
-                    "One concrete example will let me check it against the data.")
+            return (f"You mentioned \"{m.group(0)}\", so I'll check that rather than assume it.{evidence} "
+                    "One concrete example would help me compare it with the data.")
         if st["component"] == "notifier" and "not receiving" in t:
             d = self._tool(case, "intake", "search_logs", service="notifier", event="whatsapp_send_failed")
             if d is not None and d["count"] == 0:
-                return "Logs show WhatsApp messages as delivered in this period, which conflicts with 'not receiving'. Could it be specific customers?"
+                return ("I checked the logs, and WhatsApp messages show as delivered in this period, which doesn't match "
+                        "'not receiving'. Could it be only some customers?")
         return None
 
     def _capability_check(self, case, text):
@@ -888,22 +917,21 @@ class Platform:
         shares, causes = self._rescore(case, "classification step")
         if st["flags"].get("reclassify"):
             st["flags"]["reclassify"] = False
-            msg = ("I've revisited my classification after investigating.\n" + clf.explain(st, shares, causes))
-            self._say(case, msg)
+            self._say(case, voice.reclassified(case["top_type"]))
             self.store.event(case["id"], "supervisor", "reclassified_after_evidence",
                              {"type": case["top_type"], "cause": (st.get("confirmed_cause") or {}).get("id")})
         elif not st.get("announced_class"):
             st["announced_class"] = True
-            note = "" if st["committed"] or case["top_type"] in ("bug", "config") else " (not yet confident)"
-            self._say(case, "Initial assessment" + note + ":\n" + clf.explain(st, shares, causes) +
-                      ("\nI'll investigate before deciding the next action." if case["top_type"] in ("bug", "config") else ""))
+            cap = next((t["text"].split(": ", 1)[-1] for t in st["tags"] if t["text"].startswith("Existing capability")), None)
+            greet = self._greet(case)
+            self._say(case, (greet + " " if greet else "") + voice.assessment(case["top_type"], bool(st["committed"]), causes, cap,
+                                                                        first=bool(greet)))
         if (not st["committed"] and case["top_type"] not in ("bug", "config")
                 and "nature" in [a["unknown_id"] for a in st["asked"]]):
-            self._wait(case, {"kind": "triage"}, "I can't classify this confidently. A product owner or engineer can set the type with an override.")
+            self._wait(case, {"kind": "triage"}, voice.NOT_SURE)
 
     def _stage_duplicate(self, case):
-        self._say(case, f"This matches open case {case['parent_id']}. I've linked it and added you as a watcher; "
-                        "updates on that case will reach you.")
+        self._say(case, voice.duplicate(case["parent_id"]))
         case["state"]["flags"]["verification"] = "passed"
 
     # ================================================= stage: investigate
@@ -1250,8 +1278,7 @@ class Platform:
         if attempt.get("repro_failed_on_base") is False:
             st["confirmed_cause"] = None    # could not reproduce -> not a confirmed cause
         self.store.event(case["id"], "fixer", "hypothesis_refuted", {"note": note})
-        self._say(case, f"My fix attempt {attempt['n']} did not pass the tests ({failed}). I'm revisiting the hypothesis "
-                        "instead of retrying blindly.")
+        self._say(case, voice.fix_failed(attempt["n"], ", ".join(attempt.get("failed_tests") or [])))
 
     # ====================================================== stage: open_pr
     def _stage_open_pr(self, case):
@@ -1292,9 +1319,7 @@ class Platform:
             self.store.notify(case["id"], "pr_signoff", f"PR {st['pr'].get('pr')} changes code governed by "
                               f"{', '.join(st['pr_signoff'])}; Compliance sign-off needed", to_role="compliance")
         self._add_commitment(case, "delivery", "PR review/merge", "engineer", 24)
-        self._say(case, f"Root cause found: {cause['label']}. I reproduced it with a failing test, fixed it, and the "
-                        f"full test suite passes. Pull request {st['pr'].get('pr')} is waiting for engineer review. I'll verify "
-                        "the numbers after it is released.")
+        self._say(case, voice.fix_ready(cause, bool(st.get("pr_signoff"))))
 
     def signoff_pr(self, cid: str, user: str) -> dict:
         u = self.user(user)
@@ -1367,9 +1392,8 @@ class Platform:
                  "proposed": None, "scope": "global", "source": "runbook", "owner_role": "engineer", "regulatory": False}
         st["config_diff"] = d
         self.store.event(case["id"], "investigator", "config_diff_prepared", d)
-        self._say(case, f"This is a configuration/operational issue, not a code bug: {cause['label']}.\n"
-                        f"Proposed change: {d['action']} (scope {d['scope']}; source: {d['source']}). "
-                        f"It needs approval from the owner ({d['owner_role']}" + (" and Compliance" if d["regulatory"] else "") + ").")
+        approvers = voice.roles([[d["owner_role"]]] + ([["compliance"]] if d["regulatory"] else []))
+        self._say(case, voice.config_change(cause, d, approvers))
 
     def config_applied(self, cid: str, user: str) -> dict:
         """HUMAN action: the owner applied the approved diff in production."""
@@ -1393,9 +1417,7 @@ class Platform:
         st = case["state"]
         shares, causes = clf.score(st, self.policy.classification.get("weights", {}))
         rule = next((t["text"] for t in st["tags"] if t["target"] == st["confirmed_cause"]["id"] and t["strength"] == "strong" and t["dir"] > 0), "")
-        self._say(case, "The system is working as designed - this is not a bug.\n"
-                        f"{st['confirmed_cause']['label']}.\nEvidence: {rule}\n"
-                        "If you need different behaviour, that is an enhancement that needs the rule owner's sign-off.")
+        self._say(case, voice.working_as_designed(st["confirmed_cause"], rule))
 
     # ========================================================= stage: prd
     def _stage_prd(self, case):
@@ -1439,16 +1461,19 @@ class Platform:
                     rec = self._asked_rec(st, q["id"])
                     if rec is not None and rec.get("resolved") is False:      # follow-up, not a new question
                         rec.update(followups=rec.get("followups", 0) + 1, answer=None)
-                        lines.append(f"{rec.get('weak_reason') or 'One thing is still missing.'} {q['question']}"
-                                     + (f" (for example: {q['example']})" if q.get("example") else ""))
+                        lines.append(f"{rec.get('weak_reason') or 'Thanks. I still need one detail.'} {q['question']}"
+                                     + (f" (for example, {q['example'].removeprefix('e.g. ')})" if q.get("example") else ""))
                         intro = ""
                     else:
                         st["asked"].append({"unknown_id": q["id"], "question": q["question"], "answer": None, "ts": now()})
                         lines.append(q["question"])
-                qs_text = "\n".join(f"- {x}" for x in lines)
+                qs_text = voice.questions(lines)
+                if not intro and st["budgets"]["pm_rounds"] > 1 and not any(
+                        (self._asked_rec(st, q["id"]) or {}).get("followups") for q in qs):
+                    qs_text = "Thanks, that's helpful. " + qs_text
                 self._add_commitment(case, "information", "answers from requester", "requester", 24)
                 self._wait(case, {"kind": "question", "unknowns": [q["id"] for q in qs]},
-                           (intro + "\n" if intro else "") + qs_text)
+                           (intro + "\n\n" if intro else "") + qs_text)
                 return
         if not st.get("prd") or st["flags"].pop("prd_redraft", False):
             self._draft_prd(case)
@@ -1458,24 +1483,26 @@ class Platform:
         f = self._facts_of(st)
         parts = []
         if f.get("proposed_solution"):
-            parts.append("Before deciding on an AI solution, I want to pin down the problem it should solve. I've recorded "
-                         "'use AI' as a proposed solution, not as the requirement.")
-        acts = [v for k, v in f.items() if k.startswith("activity_")]
-        if acts:
-            parts.append("From agent activity data: " + "; ".join(acts) + ".")
+            parts.append(f"Before we decide on {f['proposed_solution'].replace('use ', 'using ')}, I'd like to understand the "
+                         "problem it should solve. I've noted it as one possible solution, not as the requirement, so we can "
+                         "compare it with other options.")
+        if st.get("activity"):
+            parts.append("I looked at the last few days of agent activity:\n" + "\n".join(voice.activity_lines(st["activity"])))
         if f.get("linked_open_case"):
-            parts.append("There is also an open case that may explain part of the idle time: " + f["linked_open_case"].split(":")[0] + ".")
-        if f.get("rule_reports"):
-            parts.append("Note: " + f["rule_reports"])
+            title = f["linked_open_case"].split(" (")[0]
+            parts.append(f"There's also an open report, \"{title}\", which may explain some of that idle time.")
         if not f.get("proposed_solution") and not st.get("pm_challenged"):
             st["pm_challenged"] = True
-            parts.append(f"You asked for: \"{st['original_text']}\". I've recorded that as the proposed solution, "
-                         "not yet as the requirement, so we can check it solves the real problem and compare it with "
-                         "alternatives.")
-            found = [str(v) for k, v in f.items() if k.startswith(("existing_capability:", "data_gap:", "rule:"))]
+            parts.append("Before we build exactly what you described, I'd like to understand the problem behind it, so "
+                         "we can check it's the best way to solve it.")
+            found = voice.found_sentence([x for k, x in f.items() if k.startswith("existing_capability:")],
+                                     [x for k, x in f.items() if k.startswith("rule:")],
+                                     [x for k, x in f.items() if k.startswith("data_gap:")])
             if found:
-                parts.append("What I found first: " + "; ".join(found[:3]) + ".")
-        return " ".join(parts) or "To turn this into a requirement I need a few things only you know:"
+                parts.append(found)
+        greet = self._greet(case)
+        body = "\n\n".join(parts) or "To turn this into a clear requirement, I need a few things only you know."
+        return (greet + " " if greet else "") + body
 
     def _draft_prd(self, case):
         st = case["state"]
@@ -1562,13 +1589,11 @@ class Platform:
         st["prd"]["path"] = self._write_prd_markdown(case)
         self.store.event(case["id"], "pm", "prd_drafted", {"version": st["prd"]["version"]})
         ready = st["prd"]["ready"]
-        self._say(case, f"I've drafted PRD v{st['prd']['version']} (recommended approach: {chosen}). It covers the problem, "
-                        f"affected users, {len(options)} option(s) including alternatives to what was asked, dependencies, "
-                        f"requirements with acceptance criteria, success metrics, {len(edge)} edge case(s) and "
-                        f"{len(openq)} open question(s). "
-                        + ("It is ready for product owner approval." if ready else
-                           "It is NOT implementation-ready yet: " + "; ".join(st["prd"]["blocking"]) + ".")
-                        + " Product owner approval is needed before tickets are created.")
+        by_id = {o["id"]: o["name"] for o in options}
+        chosen_names = [re.sub(r"team_([a-z0-9])\b", lambda m: f"Team {m.group(1).upper()}", by_id.get(c.strip(), c.strip()))
+                        for c in str(chosen).split("+")]
+        chosen_names = [n[:1].lower() + n[1:] if not n[:2].isupper() else n for n in chosen_names]
+        self._say(case, voice.prd_ready(st["prd"]["version"], chosen_names, len(options), ready, st["prd"]["blocking"]))
 
     # ---------------------------------------------------------------- product discovery helpers
     DATA_NEEDS = {"language": (r"language|hindi|marathi|regional", ["language", "lang"]),
@@ -1933,7 +1958,7 @@ class Platform:
             if e["status"] == "agreed" and e["field"] != "_solution":
                 self.gw.call(case, "pm", "create_ticket", {"title": e["statement"][:70], "body": e["statement"], "req_ids": [e["id"]]})
         st["tickets_created"] = True
-        self._say(case, "PRD approved. Engineering tickets created and linked to requirement IDs; I'll track them and update you.")
+        self._say(case, voice.PRD_APPROVED)
 
     def _create_ticket(self, case, title, body, req_ids):
         tid = new_id("ENG")
@@ -2015,6 +2040,8 @@ class Platform:
             self.store.notify(cid, "conflict", f"Conflicting requirements on {feature}.{field}: " +
                               " vs ".join(f"{x['who']}: '{x['said']}'" for x in payload["positions"]), to_user=p["who"])
         self.store.event(cid, "pm", "conflict_detected", payload)
+        self._say(case, voice.conflict_raised(self._display_name(user) or u["role"].replace("_", " "), old["statement"],
+                                          statement, voice.roles(roles), bool(held)))
         case["state"]["flags"]["conflict"] = aid
         self.store.save_case(case)
         return {"entry": eid, "conflict": True, "disputed": [e["id"] for e in conflicts], "approval": aid, "held_tickets": held}
@@ -2063,6 +2090,8 @@ class Platform:
             self.store.exec("UPDATE tickets SET status='open', body=body || ? WHERE id=?", (f"\n[updated: follows {winner}]", t["id"]))
         case["state"]["flags"].pop("conflict", None)
         self.store.event(case["id"], user, "conflict_resolved", {"decision": decision, "winner": winner})
+        won = next((e["statement"] for e in self.ledger(case["id"]) if e["id"] == winner), "")
+        self._say(case, voice.conflict_resolved(won, (case["state"].get("prd") or {}).get("version")))
         self.store.save_case(case)
         return {"status": "resolved", "winner": winner}
 
@@ -2097,8 +2126,7 @@ class Platform:
                 self._reopen(case)
                 return
             self._wait(case, {"kind": "confirmation"},
-                       f"The fix is released. The dashboard total for {date} now matches the source data ({api['value']:,.0f}). "
-                       f"Your original report was: \"{st['original_text']}\" Can you confirm it now matches your {facts.get('expected_source', 'expected figure')}?")
+                       voice.fix_verified(date, api["value"], facts.get("expected_source")))
         elif res == "config_change":
             if not f.get("staging_applied"):
                 apr = self.store.one("SELECT id FROM approvals WHERE case_id=? AND kind='config_change->follow_up' AND status='approved'", (case["id"],))
@@ -2107,22 +2135,26 @@ class Platform:
                                  approval_id=apr["id"] if apr else None)
                 f["staging_applied"] = r["ok"]
                 if not r["ok"]:
-                    self._wait(case, {"kind": "blocked"}, f"Could not apply in staging: {r.get('error')}")
+                    self._wait(case, {"kind": "blocked"}, "I couldn't apply the change in the test environment, so I've "
+                                                          "flagged it for an engineer. I'll update you once it's sorted.")
                     return
                 self.store.notify(case["id"], "action_needed", f"Approved change verified in staging; please apply in production: {d['action']}", to_role=d["owner_role"])
                 self._add_commitment(case, "delivery", "production change", d["owner_role"], 24)
             if not f.get("prod_applied"):
-                self._wait(case, {"kind": "prod_change"}, "The approved change works in staging. The owner now applies it in production (the AI never changes production); I'll verify afterwards.")
+                self._wait(case, {"kind": "prod_change"}, voice.STAGING_OK)
                 return
-            self._wait(case, {"kind": "confirmation"}, f"The change ({st['config_diff']['action']}) is live. Your original report: \"{st['original_text']}\" - is it resolved?")
+            d = st["config_diff"]
+            action = (f"{voice.setting_words(d['key'])} changed from {d['current']} to {d['proposed']}"
+                      if d.get("current") is not None and d.get("proposed") is not None else d["action"].replace("Runbook: ", ""))
+            self._wait(case, {"kind": "confirmation"}, voice.change_live(action))
         elif res == "explain":
-            self._wait(case, {"kind": "confirmation"}, "Does this answer your request? If you still need a change (e.g. later calling for customers who ask for it), say so and I'll open an enhancement request with Compliance as approver.")
+            self._wait(case, {"kind": "confirmation"}, voice.EXPLAIN_CONFIRM)
         else:  # PRD / tickets
             open_t = self.store.all("SELECT id FROM tickets WHERE case_id=? AND status != 'done'", (case["id"],))
             if open_t:
                 self._wait(case, {"kind": "delivery", "tickets": [t["id"] for t in open_t]})
                 return
-            self._wait(case, {"kind": "confirmation"}, f"All tickets for your request are delivered. Original request: \"{st['original_text']}\" - does the delivered solution address it?")
+            self._wait(case, {"kind": "confirmation"}, voice.delivered(st["original_text"]))
 
     def _reopen(self, case):
         st = case["state"]
@@ -2138,7 +2170,7 @@ class Platform:
         case["stage"] = "investigate"
         case["status"] = "open"
         self.store.event(case["id"], "follow_up", "case_reopened", {"count": st["reopen_count"]})
-        self._say(case, "The result did not hold up, so I've reopened the investigation with the new evidence.")
+        self._say(case, voice.REOPENED)
 
     def _on_closed(self, case):
         st = case["state"]
@@ -2150,7 +2182,7 @@ class Platform:
                              + "; ".join(a.get("hypothesis", "") + "->" + a.get("outcome", "") for a in st["fix"]["attempts"]),
                              st["component"], case["id"], "platform", now()))
         self.store.event(case["id"], "supervisor", "case_closed", {"cause": cause.get("id"), "note": st.get("resolution_note")})
-        self._say(case, "Closing this case. Thanks for confirming." if st["flags"].get("verification") == "passed" else "Case closed.")
+        self._say(case, voice.CLOSED_THANKS if st["flags"].get("verification") == "passed" else voice.CLOSED)
 
     # =================================================== stage: escalated
     def _stage_escalated(self, case):
@@ -2192,25 +2224,19 @@ class Platform:
         self.store.event(case["id"], "supervisor", "escalated", {"report": str(path)})
         # Say what is actually being handed over (not "hypotheses, attempts" when there were none).
         if not kb.EVALUATORS.get(st["component"] or "") and not st.get("investigation_notes"):
-            why = "I don't have an investigation playbook for this part of the system"
+            why = voice.ESCALATION_WHY["no_playbook"]
         elif not kb.EVALUATORS.get(st["component"] or "") and not st.get("repro_attempts") and not st["fix"]["attempts"]:
-            why = "I don't have a playbook for this part of the system and could not reproduce it offline"
+            why = voice.ESCALATION_WHY["no_repro_offline"]
         elif st["fix"]["attempts"]:
-            why = f"my {len(st['fix']['attempts'])} fix attempt(s) did not pass the tests"
+            why = voice.ESCALATION_WHY["fixes_failed"]
         elif st.get("repro_attempts"):
-            why = "I investigated but could not reproduce it with a failing test"
+            why = voice.ESCALATION_WHY["no_repro"]
         else:
-            why = "the evidence did not point to a single cause"
-        handed = [self._fact_phrase(f["key"], f["value"]) for f in told if f["key"] in self.SUMMARY_KEYS]
-        parts = (["what you told me (" + "; ".join(handed) + ")"] if handed else ["your report"])
-        if st.get("investigation_notes"):
-            parts.append(f"what I found in the code, logs and data ({len(st['investigation_notes'])} findings)")
-        if any(c["score"] for c in causes):
-            parts.append("the ranked hypotheses and evidence")
-        if st["fix"]["attempts"]:
-            parts.append("the fix attempts and failing tests")
-        self._wait(case, {"kind": "takeover"}, f"I couldn't resolve this myself: {why}. I've handed it to an engineer with "
-                                               + ", ".join(parts) + ". I'll keep you updated.")
+            why = voice.ESCALATION_WHY["unclear"]
+        said = voice.facts_sentence({f["key"]: f["value"] for f in told if f["key"] in self.SUMMARY_KEYS})
+        told_text = said.removeprefix("Got it: ").rstrip(".") if said else None
+        found = bool(st.get("investigation_notes") or any(c["score"] for c in causes) or st["fix"]["attempts"])
+        self._wait(case, {"kind": "takeover"}, voice.escalated(why, told_text, found))
 
     def extend_budget(self, cid: str, user: str) -> dict:
         u = self.user(user)

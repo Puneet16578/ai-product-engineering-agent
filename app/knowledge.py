@@ -269,7 +269,8 @@ def compose_question(u: dict, facts: dict) -> str:
         if not src:
             q += " Where does your expected figure come from (bank statement, finance report, another screen)?"
         if facts.get("date"):
-            q = f"On {facts['date']}, " + q[0].lower() + q[1:]
+            from .voice import day
+            q = f"On {day(facts['date'])}, " + q[0].lower() + q[1:]
         return q
     if uid == "affected" and facts.get("since"):
         return "Who is affected: everyone, or only some customers, teams or devices?"

@@ -20,6 +20,10 @@ Type the user messages exactly as written: the expected replies depend on them.
    ```
 4. Keep a second window open on `docs/ARCHITECTURE.md` (diagrams) and `evals/results/RESULTS.md`.
 
+**How the agent talks:** the chat uses plain language for the person who raised the request (no
+scores, tool names or test names). The technical detail behind every message is in the tabs below,
+so point at the chat for "what the user sees" and at the tabs for "how it decided".
+
 **Where to point in the UI:**
 - **Chat:** the conversation.
 - **Evidence:** facts with sources, evidence tags, scores, classification history and dropped questions.
@@ -56,7 +60,7 @@ Type the user messages exactly as written: the expected replies depend on them.
 | 6 | | **Evidence tab:** <br>• the API total compared with a direct read-only DB query; <br>• code reading shows the day is cut at UTC midnight; <br>• the sync job ran fine (so that cause is weakened). <br>Three competing causes are scored; `tz_boundary` is confirmed. |
 | 7 | | **Fix attempts:** hypothesis H0 failed its reproducing test (`patch_wrong`), H1 went green. The test failed on the old code and passes with the fix; the full suite is green. A PR is waiting for engineer review. |
 | 8 | Dev | Click **Merge & release PR**. |
-| 9 | | **Point out:** it re-checks the original complaint: the 11 Dec total is now 114,500, and it asks Priya to confirm. |
+| 9 | | **Point out:** it re-checks the original complaint: the 11 Dec total is now ₹114,500, matching the payment records, and it asks Priya whether it matches her bank statement. |
 | 10 | Priya | Reply: `Yes, it matches the bank statement now.` The case closes. |
 
 **Say:**
@@ -97,7 +101,7 @@ Type the user messages exactly as written: the expected replies depend on them.
 | Step | Acting as | Do |
 |---|---|---|
 | 1 | Rahul | Submit: `The system is not allowing agents to call customers after 7 PM. Please fix this.` |
-| 2 | | **Point out:** the first read is **Bug** ("not allowing", "fix"), but with low confidence (0.47), so it investigates instead of acting. |
+| 2 | | **Point out:** the first read is **Bug** ("not allowing", "fix"), but it says it isn't sure yet and names the possibilities (legal calling hours, the team's setting), so it investigates instead of acting. The confidence score (0.47) is in the Evidence tab. |
 | 3 | | **Evidence:** it read the config (window ends 19:00) and the business rules: R-CALL-01 "Recovery calls only between 08:00 and 19:00", source the RBI Fair Practices Code, owner Compliance. Classification changes **Bug → Configuration/operational** (Evidence tab, history). Timeline: investigate → classify → investigate → explain. |
 | 4 | | It explains this is working as designed, **no PR**, and offers to open an enhancement with Compliance as approver if a change is still wanted. |
 | 5 | Rahul | Reply: `Yes, that makes sense, thanks.` The case closes. |
@@ -126,7 +130,7 @@ and requires team lead **and** compliance approval. Show it in `evals/results/RE
 | 6 | | **Point out:** <br>• a **conflict banner** appears; <br>• D-6 becomes **Disputed** and the new statement D-7 is **Proposed**; <br>• the dependent ticket goes **on hold**; <br>• both sides are shown with options. <br>The AI does **not** pick a winner. |
 | 7 | Arjun | Approvals → **Compromise (opt 1)**. |
 | 8 | Kavya | Approvals → **Compromise (opt 1)**. Both required roles have now decided. |
-| 9 | | **Ledger:** D-8 "Mask by default; full numbers only for authorised roles, access logged" is **Agreed**. D-6 and D-7 are **Superseded** with a link to D-8. Nothing is deleted. PRD becomes **v2**. |
+| 9 | | **Ledger:** D-8 "Mask by default; full numbers only for authorised roles, access logged" is **Agreed**. D-6 and D-7 are **Superseded** with a link to D-8. Nothing is deleted. PRD becomes **v2**. <br>Switch back to Ops head: the chat explains the conflict and the outcome in plain words. |
 
 **Say:**
 > "The agreed requirement was never overwritten. It was marked disputed, work that depended on it
@@ -158,7 +162,7 @@ and escalates when necessary.
 | Step | Acting as | Do |
 |---|---|---|
 | 6 | Dev | Click **Extend budget & retry**. |
-| 7 | | **Point out the recovery:** <br>• attempt 1, "reversed rows should be excluded", **breaks an existing test** (`test_partial_refund_counted_net`); <br>• it says "I'm revisiting the hypothesis instead of retrying blindly"; <br>• it records why ("partial refunds also use the reversed flag; the reversal hypothesis was incomplete") and the case goes **back to investigate** (Timeline: fix → investigate → fix); <br>• attempt 2, "subtract the reversed amount", is green, and a PR waits for review. |
+| 7 | | **Point out the recovery:** <br>• attempt 1, "reversed rows should be excluded", **breaks an existing test** (`test_partial_refund_counted_net`); <br>• it tells Priya in plain words: "My first fix didn't work … I'm going back to look again rather than just trying another quick fix"; <br>• it records why ("partial refunds also use the reversed flag; the reversal hypothesis was incomplete") and the case goes **back to investigate** (Timeline: fix → investigate → fix); <br>• attempt 2, "subtract the reversed amount", is green, and a PR waits for review. |
 
 **Say:**
 > "A failing test is treated as evidence about the hypothesis, not as noise. When the test broke, the

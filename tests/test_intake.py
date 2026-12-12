@@ -94,13 +94,13 @@ def test_sweeping_claim_is_challenged(platform):
     p = platform
     cid = p.create_case("priya", "The dashboard is always wrong, every day, for everyone.")
     msg = ai_msgs(p, cid)[-1]
-    assert "verify rather than assume" in msg and "no errors" in msg
+    assert "check that rather than assume" in msg and "no errors" in msg
 
 
 def test_claim_contradicting_the_data_is_challenged(platform):
     p = platform
     cid = p.create_case("priya", "Dashboard total for 11 Dec is wrong; it is higher than the finance report.")
-    assert any("doesn't match the data" in m and "lower by 38,000" in m for m in ai_msgs(p, cid))
+    assert any("doesn't add up" in m and "lower by ₹38,000" in m for m in ai_msgs(p, cid))
 
 
 # ---- remember previous responses --------------------------------------------------------------
@@ -108,7 +108,7 @@ def test_follow_up_summarises_what_is_already_known(platform):
     p = platform
     cid = p.create_case("priya", "The collection dashboard is showing incorrect numbers.")
     p.post_message(cid, "priya", "It's for 11 Dec.")
-    assert "So far I have: date: 2026-12-11" in ai_msgs(p, cid)[-1]
+    assert "Got it: you're looking at the figures for 11 Dec" in ai_msgs(p, cid)[-1]
 
 
 def test_correction_after_intake_is_acknowledged_and_checked(platform):
@@ -116,7 +116,7 @@ def test_correction_after_intake_is_acknowledged_and_checked(platform):
     cid = p.create_case("priya", "Yesterday's collection dashboard total is 38,000 lower than the bank statement.")
     p.post_message(cid, "priya", "Sorry, I meant it's higher, not lower.")
     last = ai_msgs(p, cid)[-1]
-    assert "direction lower -> higher" in last and "doesn't match the data" in last
+    assert "from lower to higher" in last and "doesn't add up" in last
     assert facts(p, cid)["direction"] == "higher"
 
 
@@ -161,7 +161,7 @@ def test_escalation_says_why_and_repeats_what_the_user_said(platform):
     cid = p.create_case("priya", "Payment links sent to customers are not opening.")
     p.post_message(cid, "priya", "It shows an Error 404 page. Only some customers, since yesterday.")
     msg = ai_msgs(p, cid)[-1]
-    assert "playbook" in msg and "could not reproduce" in msg and "404" in msg and "some customers" in msg
+    assert "don't know well enough" in msg and "couldn't make the problem happen" in msg and "404" in msg and "some customers" in msg
     assert "fix attempts" not in msg                                   # none were made, so none are claimed
     report = open(p.store.get_case(cid)["state"]["escalation_report"], encoding="utf-8").read()
     assert "## What the requester reported" in report and "Error 404" in report

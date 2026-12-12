@@ -41,7 +41,7 @@ def test_business_problem_users_and_outcome_are_discovered_one_at_a_time(platfor
 
 def test_request_is_recorded_as_a_proposed_solution_and_challenged(platform):
     c, asked = converse(platform, "meera", "Need a feature to auto-assign overdue accounts to agents based on language.")
-    assert "proposed solution" in asked[0][0]
+    assert "one possible solution" in asked[0][0] or "problem behind it" in asked[0][0]
     prd = c["state"]["prd"]
     assert "names a solution" in prd["challenge"] and "1 in 5 calls" in prd["challenge"]
 
