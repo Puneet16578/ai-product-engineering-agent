@@ -31,7 +31,7 @@ Follow-ups, reminders, escalations, reopening and an auditable event log run aro
 ## Architecture at a glance
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": false, "padding": 14, "nodeSpacing": 40, "rankSpacing": 50}}}%%
+%%{init: {"themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "14px"}, "flowchart": {"htmlLabels": false, "padding": 16, "nodeSpacing": 40, "rankSpacing": 50}}}%%
 flowchart TB
     subgraph USERS["👥  PEOPLE  ·  role-based access"]
         direction LR
@@ -120,7 +120,7 @@ flowchart TB
 ### Case lifecycle: every request is a state machine
 
 ```mermaid
-%%{init: {"flowchart": {"htmlLabels": false, "padding": 14, "nodeSpacing": 40, "rankSpacing": 50}}}%%
+%%{init: {"themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "14px"}, "flowchart": {"htmlLabels": false, "padding": 16, "nodeSpacing": 40, "rankSpacing": 50}}}%%
 flowchart TD
     START(["User describes the problem"]) --> intake["intake<br/>gather context"]
     intake --> classify{"classify"}
