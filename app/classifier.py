@@ -17,7 +17,7 @@ TEXT_CUES = {
     "bug": ["not working", "incorrect", "wrong", "broken", "error", "not matching", "fix", "not allowing",
             "not receiving", "failing", "crash", "mismatch", "showing incorrect", "stopped working", "no longer",
             "used to", "went off", "keeps spinning", "stuck", "not loading", "won't load", "after the release",
-            "after the update", "since the deploy"],
+            "after the update", "since the deploy", "working again", "work again"],
     "config": ["slow", "not receiving", "delayed", "not sent", "pacing", "change the", "set the", "extend the"],
     "feature": ["we need", "need an option", "add a ", "add an ", "add the ", "please add", "would like", "need a feature", "new feature", "option to", "need ai",
                 "we want", "be able to", "can we get", "can we have", "build ", "would be great", "would be nice",
@@ -35,7 +35,8 @@ def is_request(text: str) -> bool:
     "can the dashboard show a weekly view?" into a bug report."""
     t = text.lower()
     has = lambda typ: any(c in t for c in TEXT_CUES[typ])
-    return (has("feature") or has("enhancement")) and not has("bug") and not MALFUNCTION.search(t)
+    asks = has("feature") or has("enhancement") or bool(ABILITY_QUESTION.search(t))
+    return asks and not has("bug") and not MALFUNCTION.search(t)
 
 
 # A negated action verb describes a malfunction even without a listed cue ("links are not opening",
@@ -45,9 +46,17 @@ MALFUNCTION = re.compile(r"\b(not|never|isn't|aren't|doesn't|don't|won't|can't|c
                          r"updat|sync|download|upload|submit|refresh|respond|ring|go through|get through)\w*")
 
 
+# "Can calls be routed to agents who speak the customer's language?" asks for a capability. Seen
+# offline: with no listed cue it was treated as a dialer bug and escalated.
+ABILITY_QUESTION = re.compile(r"^\s*(can|could|is it possible|would it be possible|is there a way)\b(?!.*\b(fix|again|work)\b).*\?\s*$")
+
+
 def text_tags(text: str) -> list[dict]:
     t = text.lower()
     tags = []
+    if ABILITY_QUESTION.search(t) and not MALFUNCTION.search(t) and not any(c in t for c in TEXT_CUES["bug"]):
+        tags.append({"target": "feature", "kind": "type", "dir": 1, "strength": "weak",
+                     "text": "request asks whether something can be done", "source": "user"})
     m = MALFUNCTION.search(t)
     if m and not any(c in t for c in TEXT_CUES["bug"]):
         tags.append({"target": "bug", "kind": "type", "dir": 1, "strength": "weak",

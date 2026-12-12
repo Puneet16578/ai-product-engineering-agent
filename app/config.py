@@ -19,13 +19,16 @@ class Settings:
         self.workspaces = self.runtime / "workspaces"      # agent branches
         self.artifacts = self.runtime / "artifacts"        # PRs, escalation reports
         self.today = os.environ.get("SANDBOX_TODAY", "2026-12-12")
-        # LLM: "offline" (deterministic reasoner, default), "anthropic", or "azure" (Azure AI Foundry
-        # deployments, Entra ID sign-in through the Azure CLI; no API key needed).
+        # LLM: "offline" (deterministic reasoner), "anthropic", "azure" (Azure AI Foundry deployments,
+        # Entra ID sign-in through the Azure CLI; no API key needed), or "hybrid": offline for every step
+        # the deterministic reasoner handles, the Azure model only where a model is needed (writing a
+        # reproducing test, a fix, the reproduction review, PRD alternatives). Hybrid is the default
+        # with an endpoint because it spends the least credit.
         self.azure_endpoint = os.environ.get("AZURE_AI_ENDPOINT", "").rstrip("/")
-        default_mode = ("azure" if self.azure_endpoint else
+        default_mode = ("hybrid" if self.azure_endpoint else
                         "anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "offline")
         self.llm_mode = os.environ.get("LLM_MODE", default_mode)
-        azure = self.llm_mode == "azure"
+        azure = self.llm_mode in ("azure", "hybrid")
         # Defaults are the Azure *deployment names* in azure mode.
         self.model_large = os.environ.get("MODEL_LARGE", "gpt-oss-120b" if azure else "claude-opus-5-5")
         self.model_small = os.environ.get("MODEL_SMALL", "gpt-4.1-mini" if azure else "claude-haiku-5-5")

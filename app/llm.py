@@ -508,10 +508,31 @@ class AzureLLM(ClaudeLLM):
             raise
 
 
+class HybridLLM(AzureLLM):
+    """Offline for what the deterministic reasoner does well (facts, routing, question wording, evidence
+    weighing); the Azure model only for steps that need one: diagnose, check_repro, propose_patch,
+    prd_ideas. Measured: those are the only calls that changed outcomes in azure mode."""
+    name = "hybrid"
+    retag = False            # evidence weighing stays deterministic
+
+    def __init__(self, settings, store):
+        super().__init__(settings, store)
+        self.off = OfflineReasoner()
+
+    def extract_facts(self, text: str, today: str, case_id: str | None = None) -> dict:
+        return self.off.extract_facts(text, today)
+
+    def classify_request(self, text: str, case_id: str | None = None) -> dict | None:
+        return None
+
+    def phrase_question(self, case_id, question: str, context: str) -> str:
+        return question
+
+
 def make_llm(settings, store):
-    if settings.llm_mode == "azure":
+    if settings.llm_mode in ("azure", "hybrid"):
         try:
-            return AzureLLM(settings, store)
+            return (HybridLLM if settings.llm_mode == "hybrid" else AzureLLM)(settings, store)
         except Exception as e:  # CLI not signed in / endpoint missing -> offline
             store.event(None, "system", "llm_unavailable", {"error": str(e)[:300]})
         return OfflineReasoner()

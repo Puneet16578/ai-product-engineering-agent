@@ -47,6 +47,19 @@ Stated plainly, so reviewers do not have to discover them.
   the statement onto the field.
 - There are no notification channels beyond the in-app outbox (no email or Slack).
 
+## Offline mode, hybrid mode and learning
+
+Offline mode cannot write a reproducing test or a fix for an issue without a playbook, and its PRD
+alternatives come only from a catalogue. Two measures reduce this without a local model:
+hybrid mode (the model only for the steps that need one; same eval results as azure mode at about
+30% of the cost) and learning (approved model work is reused offline). Live: an export-masking fix
+written in hybrid mode ($0.0025) was merged; when the bug was reintroduced and reported in different
+words, offline mode reproduced it with the learned test and raised the same fix at $0. Learning only
+covers repeats of known defects and similar requests: a new kind of issue still needs the model
+(or escalates offline). A learned fix is reused only when its own test fails on the current code,
+so a fixed bug or a different file never triggers it. A report matching a case whose fix was
+already released is now treated as a possible regression and investigated, not closed as a duplicate.
+
 ## Product requirements (features and enhancements)
 
 Evaluated on 8 requests (2 with hand-written templates, 6 without). Before: only the 2 templated

@@ -101,7 +101,7 @@ class Platform:
 
     def _knowledge_search(self, query: str) -> dict:
         words = {w for w in re.findall(r"[a-z]+", query.lower()) if len(w) > 3}
-        rows = self.store.all("SELECT * FROM knowledge")
+        rows = self.store.all("SELECT * FROM knowledge WHERE kind NOT LIKE 'learned_%'")
         scored = []
         for r in rows:
             text = (r["title"] + " " + r["body"]).lower()
@@ -126,6 +126,7 @@ class Platform:
             if j >= 0.3:
                 out.append({"id": r["id"], "title": r["title"], "status": r["status"], "stage": r["stage"],
                             "similarity": round(j, 2), "facts": self._facts_of(st),
+                            "released": bool(st.get("flags", {}).get("merged")),
                             "cause": (st.get("confirmed_cause") or {}).get("id")})
         return {"cases": sorted(out, key=lambda c: -c["similarity"])}
 
@@ -484,6 +485,7 @@ class Platform:
                     self._ledger_status(e["id"], "agreed", f"approved in PRD v{row['version']}")
             st["prd"]["approved_version"] = row["version"]
             st["prd"]["approvers"] = st["prd"].get("approvers", []) + [row["decided_by"]]
+            self._learn_from_prd(case, row["decided_by"])
 
     # ---------------------------------------------------- commitments -----
     def _add_commitment(self, case, kind, awaiting, from_role, hours, on_overdue="remind"):
@@ -857,7 +859,9 @@ class Platform:
         for c in sims:
             same_date = not facts.get("date") or not c["facts"].get("date") or facts.get("date") == c["facts"].get("date")
             if c["similarity"] >= 0.5 and same_date:   # verify on concrete signals, not text alone
-                if c["status"] == "closed":
+                # A fix for it was already released: the same report again means the fix did not hold
+                # or the bug came back, so investigate (it used to be closed as a duplicate).
+                if c["status"] == "closed" or c.get("released"):
                     case["relation"] = "regression"
                     self.store.event(case["id"], "intake", "possible_regression", {"parent": c["id"]})
                 else:
@@ -1015,6 +1019,9 @@ class Platform:
             st["assumptions"].append("Could not locate the code for this behaviour")
             return
         st["target_file"] = path
+        learned = self._learned_fix(case, path)
+        if learned and self._reproduce_learned(case, learned):
+            return
         if not isinstance(self.llm, ClaudeLLM):
             st["assumptions"].append("Offline mode cannot write a reproducing test for an issue without a playbook; "
                                      "the findings go to the engineer")
@@ -1096,7 +1103,7 @@ class Platform:
 
     def _llm_retag(self, case, tags):
         """LLM mode: re-tag observations N times; disagreement blocks commitment."""
-        if not isinstance(self.llm, ClaudeLLM) or not tags:
+        if not isinstance(self.llm, ClaudeLLM) or not tags or not getattr(self.llm, "retag", True):
             return tags
         st = case["state"]
         decisive = [t for t in tags if t["dir"] > 0 and t["strength"] == "strong" and t["source"] != "user"]
@@ -1201,6 +1208,11 @@ class Platform:
                 if c["hypothesis"] not in tried:
                     return c, pb["repro_test"]
             return None, None
+        lf = case["state"].get("learned_fix")
+        if lf:
+            hyp = f"Learned from {lf['source_case']}: {lf['hypothesis'][:150]}"
+            if hyp not in tried:
+                return {"hypothesis": hyp, "edits": lf["edits"]}, lf["repro_test"]
         if isinstance(self.llm, ClaudeLLM):
             st = case["state"]
             path = st.get("target_file") or "collections_app/dashboard.py"
@@ -1319,6 +1331,7 @@ class Platform:
         case["state"]["flags"]["merged"] = True
         self._close_commitments(case, "PR review")
         self.store.event(cid, user, "pr_merged_and_released", {"pr": case["state"]["pr"].get("pr")})
+        self._learn_from_merge(case, user)
         case["state"]["pending"] = None
         case["status"] = "open"
         self.store.save_case(case)
@@ -1513,8 +1526,11 @@ class Platform:
             options, chosen, reqs, metrics, edge, openq = self._generic_prd_body(case, f)
         for field, pol, text in reqs:
             self._ledger_add(case, comp or "general", field, text, pol, case["requester"], case["requester_role"], "proposed")
-        if isinstance(self.llm, ClaudeLLM):
+        learned = self._apply_learned_prd(case, options, edge)
+        if isinstance(self.llm, ClaudeLLM) and learned < 2:
             self._prd_model_ideas(case, f, options, edge)
+        elif learned >= 2:
+            self.store.event(case["id"], "pm", "llm_prd_ideas_skipped", {"reason": f"{learned} learned item(s) apply"})
         nothing = [o for o in options if o["name"].startswith("Do nothing")] or [
             {"name": "Do nothing / process change only", "impact": "baseline to compare against; no build cost",
              "effort": "-", "risk": "problem persists", "deps": "-"}]
@@ -1740,6 +1756,108 @@ class Platform:
                       r"finance|compliance|operations|staff)\b", (users or "").lower())
         return (m.group(0).strip() if m else "an intended user")
 
+    # ------------------------------------------------------------------ learning (offline gets better)
+    def _case_concepts(self, st) -> set:
+        f = self._facts_of(st)
+        return kb.concepts(" ".join([st["original_text"], str(f.get("symptom", "")), str(f.get("business_problem", ""))]))
+
+    def _learn_from_merge(self, case, user):
+        """A model-written fix that an engineer merged becomes a learned fix offline mode can reuse."""
+        st, cid = case["state"], case["id"]
+        green = next((a for a in reversed(st["fix"]["attempts"]) if a.get("outcome") == "green"), None)
+        cause = st.get("confirmed_cause") or {}
+        if not green or not green.get("edits") or cause.get("playbook") or green["hypothesis"].startswith("Learned from"):
+            return                       # playbook fixes are already known; a reused fix is already stored
+        repro = st.get("repro_test")
+        if not repro:
+            p = self.settings.workspaces / cid / f"tests/test_repro_{cause.get('id')}.py"
+            repro = p.read_text(encoding="utf-8") if p.exists() else None
+        if not repro:
+            return
+        meta = {"component": st["component"], "file": green["edits"][0]["path"], "edits": green["edits"],
+                "repro_test": repro, "terms": sorted(self._case_concepts(st)), "hypothesis": cause.get("label", ""),
+                "source_case": cid, "approved_by": user, "signed_off_by": st.get("signed_off_by")}
+        self.store.exec("INSERT OR REPLACE INTO knowledge(id,kind,title,body,component,source,owner,version,verified_at,meta) "
+                        "VALUES (?,?,?,?,?,?,?,1,?,?)",
+                        (f"LF-{cid}", "learned_fix", f"Learned fix: {meta['hypothesis'][:80]}", st["original_text"],
+                         st["component"], f"merged PR {st['pr'].get('pr')}", user, now(), json.dumps(meta)))
+        self.store.event(cid, "supervisor", "learned_fix_saved", {"id": f"LF-{cid}", "file": meta["file"]})
+
+    def _learned_fix(self, case, path):
+        st = case["state"]
+        mine = self._case_concepts(st)
+        best, score = None, 0.0
+        for r in self.store.all("SELECT id, meta FROM knowledge WHERE kind='learned_fix'"):
+            m = json.loads(r["meta"])
+            if m["file"] != path:
+                continue
+            other = set(m["terms"])
+            j = len(mine & other) / len(mine | other) if mine | other else 0
+            if j > score:
+                best, score = dict(m, id=r["id"], similarity=round(j, 2)), j
+        return best if score >= 0.25 else None
+
+    def _reproduce_learned(self, case, lf) -> bool:
+        """Free, offline: the learned test must FAIL on the current code, i.e. the same defect is present."""
+        st, cid = case["state"], case["id"]
+        rp = "tests/test_repro_observed_defect.py"
+        workspace_prepare(self.settings, cid)
+        self.gw.call(case, "fixer", "workspace_write", {"case_id": cid, "edits": [{"path": rp, "create": lf["repro_test"]}]})
+        r = self.gw.call(case, "fixer", "run_tests", {"case_id": cid, "select": [rp]})
+        out = r["data"] if r["ok"] else {"failed": [], "output": ""}
+        st.setdefault("repro_attempts", [])
+        if not (out["failed"] and "AssertionError" in out["output"] and "ERROR " not in out["output"]):
+            st["repro_attempts"].append(f"learned fix {lf['id']} does not apply: its test passes on the current code")
+            self.store.event(cid, "investigator", "learned_fix_not_applicable", {"id": lf["id"]})
+            return False
+        st["repro_attempts"].append(f"reproduced with the test of learned fix {lf['id']} (similarity {lf['similarity']})")
+        st["causes"] = [c for c in st["causes"] if c["id"] != "observed_defect"] + [
+            {"id": "observed_defect", "label": lf["hypothesis"][:200], "implies": "bug", "resolution": "fix",
+             "playbook": None, "runbook": None, "score": 0}]
+        self._add_tags(case, [
+            {"target": "observed_defect", "kind": "cause", "dir": 1, "strength": "strong",
+             "text": f"Reproduced: the test from {lf['source_case']} (fix approved by {lf['approved_by']}) fails on the current code",
+             "source": "run_tests"},
+            {"target": "observed_defect", "kind": "cause", "dir": 1, "strength": "weak",
+             "text": f"Report matches {lf['source_case']} (similarity {lf['similarity']})", "source": "learned"}])
+        st.update(repro_test=lf["repro_test"], reproduced=True, learned_fix=lf)
+        self.store.event(cid, "investigator", "reproduced_from_learned_fix", {"id": lf["id"], "similarity": lf["similarity"]})
+        return True
+
+    def _learn_from_prd(self, case, approver):
+        st, prd = case["state"], case["state"]["prd"]
+        opts = [{k: o[k] for k in ("name", "impact", "effort", "risk")} for o in prd["options"] if o.get("source") == "model"]
+        edges = st.get("pm_model_edges", [])
+        if not opts and not edges:
+            return
+        meta = {"dimensions": st.get("pm_dimensions", []), "terms": sorted(self._case_concepts(st)),
+                "options": opts, "edge_cases": edges, "source_case": case["id"], "approved_by": approver}
+        self.store.exec("INSERT OR REPLACE INTO knowledge(id,kind,title,body,component,source,owner,version,verified_at,meta) "
+                        "VALUES (?,?,?,?,?,?,?,1,?,?)",
+                        (f"LP-{case['id']}", "learned_prd", f"Approved PRD ideas: {st['original_text'][:70]}", st["original_text"],
+                         st["component"], f"PRD v{prd['version']} approved", approver, now(), json.dumps(meta)))
+        self.store.event(case["id"], "pm", "learned_prd_saved", {"options": len(opts), "edge_cases": len(edges)})
+
+    def _apply_learned_prd(self, case, options, edge) -> int:
+        st = case["state"]
+        dims, mine, n = set(st.get("pm_dimensions", [])), self._case_concepts(st), 0
+        for r in self.store.all("SELECT id, meta FROM knowledge WHERE kind='learned_prd'"):
+            m = json.loads(r["meta"])
+            if m["source_case"] == case["id"]:
+                continue
+            other = set(m["terms"])
+            j = len(mine & other) / len(mine | other) if mine | other else 0
+            if not (dims & set(m["dimensions"]) and j >= 0.2):
+                continue
+            for o in m["options"]:
+                if all(o["name"].lower() != x["name"].lower() for x in options):
+                    options.append(dict(o, id=f"O{len(options) + 1}", deps=f"learned from {m['source_case']}", source="learned"))
+                    n += 1
+            for e in m["edge_cases"]:
+                if e not in edge:
+                    edge.append(e); n += 1
+        return n
+
     def _prd_model_ideas(self, case, f, options, edge):
         """LLM modes: alternatives and edge cases beyond the catalogue, each tied to a gathered fact."""
         st = case["state"]
@@ -1763,6 +1881,7 @@ class Platform:
         for e in (ideas.get("edge_cases") or [])[:4]:
             if e.get("basis") in ok_basis and e["text"] not in edge:
                 edge.append(e["text"][:160]); kept += 1
+                st.setdefault("pm_model_edges", []).append(e["text"][:160])
             else:
                 dropped.append(e.get("text"))
         ac = [x[:200] for x in (ideas.get("acceptance") or []) if re.match(r"\s*given\b", x, re.I) and re.search(r"\bthen\b", x, re.I)]

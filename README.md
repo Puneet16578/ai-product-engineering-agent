@@ -54,10 +54,26 @@ export LLM_BUDGET_USD=2.0   # hard cap on estimated spend; past it the offline r
 # deployment names: MODEL_SMALL=gpt-4.1-mini (extraction, tagging), MODEL_LARGE=gpt-oss-120b (patches)
 ```
 
-Cost controls in Azure mode: per-task output caps, evidence tagging on the small model and only when
-the code-computed evidence is not already decisive, LLM rewording only for fixed catalogue questions,
-LLM-extracted facts accepted only if grounded in the user's words. Measured on the 21-case eval suite:
-21/21 passed for about $0.005 in total.
+With an endpoint set, the default is **hybrid mode** (`LLM_MODE=hybrid`): fact extraction, routing,
+question wording and evidence weighing run offline for free, and the Azure model is called only to
+write a reproducing test, propose a fix, review a reproduction and suggest PRD alternatives.
+`LLM_MODE=azure` uses the model for every step.
+
+| 21-case eval suite | passed | estimated cost | time per case |
+|---|---|---|---|
+| offline | 21/21 | $0 | ~2.4 s |
+| hybrid (default with an endpoint) | 21/21 | ~$0.003 | ~4.2 s |
+| azure | 21/21 | ~$0.011 | ~8.9 s |
+
+Other cost controls: per-task output caps, a hard budget, LLM-extracted facts accepted only if
+grounded in the user's words.
+
+**Offline mode learns.** When an engineer merges a fix the model wrote, the reproducing test, patch
+and symptom are stored as a *learned fix*. If a similar report arrives later (offline or hybrid),
+the learned test is run first: only if it fails on the current code (the same defect is present)
+is the learned patch reused, at no model cost, and it still goes through the full test suite and
+PR review. Alternatives and edge cases from an approved PRD are reused the same way for similar
+requests.
 
 If an LLM call fails, the platform falls back to the offline reasoner and logs the fallback.
 
