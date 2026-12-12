@@ -161,6 +161,9 @@ def eval_dashboard(t, facts: dict, today: str) -> list[dict]:
         fact = (f"Dashboard API total for {date} = {api['value']:,.0f}; direct query on payments (IST day, net of "
                 f"reversals) = {source:,.0f}; gap = {gap:,.0f}")
         if abs(gap) < 1:
+            if not day:
+                tags.append(_tag("expectation_mismatch", 1, "weak",
+                                 f"No payments recorded for {date} in the source table; the expected figure must come from another scope or date", "query_db"))
             tags += [_tag("expectation_mismatch", 1, "strong", fact + " (dashboard matches source)", "query_db+api"),
                      _tag("tz_boundary", -1, "strong", fact, "query_db+api"),
                      _tag("reversal_double_count", -1, "strong", fact, "query_db+api")]
@@ -256,6 +259,12 @@ def eval_dialer(t, facts: dict, today: str) -> list[dict]:
             r = t("call_sandbox_api", endpoint="dialer.pacing", team=tm)
             if r is not None and r["ratio"] < 1.5:
                 tags.append(_tag("pacing_low", 1, "strong", f"dialer_pacing_ratio.{tm}={r['ratio']} (default 2.5)", "call_sandbox_api"))
+                act = t("query_db", sql="SELECT team, AVG(idle_min) idle FROM agent_activity GROUP BY team")
+                if act is not None:
+                    idle = {a["team"]: a["idle"] for a in act["rows"]}
+                    others = [v for k, v in idle.items() if k != tm]
+                    if others and idle.get(tm, 0) > 1.5 * max(others):
+                        tags.append(_tag("pacing_low", 1, "weak", f"{tm} idle time {idle[tm]:.0f} min/shift vs {max(others):.0f} for other teams", "query_db"))
     return tags
 
 

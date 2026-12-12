@@ -738,6 +738,10 @@ class Platform:
             st["assumptions"].append("No investigation playbook for this component; escalating with what is known")
             return
         facts["_candidates"] = [c["id"] for c in st["causes"]]
+        if st["component"] == "dashboard" and not facts.get("date"):
+            note = "Assumed the reported date is yesterday (user did not say)"
+            if note not in st["assumptions"]:
+                st["assumptions"].append(note)
         t = lambda tool, **a: self._tool(case, "investigator", tool, **a)  # noqa: E731
         tags = evaluator(t, facts, self.settings.today)
         tags = self._llm_retag(case, tags)
@@ -1267,7 +1271,7 @@ class Platform:
                 self._wait(case, {"kind": "merge"})
                 return
             facts = self._facts_of(st)
-            date = facts.get("date")
+            date = facts.get("date") or (datetime.fromisoformat(self.settings.today) - timedelta(days=1)).date().isoformat()
             t = lambda tool, **a: self._tool(case, "follow_up", tool, **a)  # noqa: E731
             api = t("call_sandbox_api", endpoint="dashboard.daily_total", date=date)
             rows = t("query_db", sql="SELECT ts, amount, reversed, reversed_amount FROM payments")
