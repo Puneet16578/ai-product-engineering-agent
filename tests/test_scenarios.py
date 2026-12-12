@@ -43,9 +43,17 @@ def test_s2_ambiguous_requirement_to_prd_without_unsupported_assumptions(platfor
     assert c["top_type"] == "feature" and c["stage"] == "prd"
     assert any(e["field"] == "_solution" for e in p.ledger(cid))   # "use AI" recorded as a proposed solution
     assert any(f["source"] == "tool:agent_activity" for f in c["state"]["facts"])   # grounded in data before asking
-    p.post_message(cid, "meera", "Calls per hour matters most, target 15% up. Both teams.")
+    # One question at a time: problem, then metric and target, then scope.
+    asked = []
+    for reply in ("Team B agents sit idle between calls, so fewer customers are reached and overdue amounts grow.",
+                  "Calls per hour matters most, target 15% up.", "Both teams, this quarter."):
+        asked.append(p.store.messages(cid)[-1]["text"])
+        p.post_message(cid, "meera", reply)
+    assert len(asked) == 3 and "which problem" in asked[0].lower()
     c = p.store.get_case(cid)
     prd = c["state"]["prd"]
+    assert prd["chosen"].startswith("O2")                                   # follows the stated problem (idle time)
+    assert all(not str(m["target"]).startswith("-30") for m in prd["metrics"])  # no invented targets
     assert prd and any("pacing" in o["name"].lower() for o in prd["options"])   # non-AI option considered
     assert c["state"]["pending"]["kind"] == "approval"
     assert any("Assumes" in a for a in c["state"]["assumptions"])                 # assumptions are labelled
@@ -163,3 +171,18 @@ def test_follow_up_reminds_then_escalates(platform):
     a1 = p.tick(advance_hours=100)
     a2 = p.tick(advance_hours=100)
     assert any(x["action"] == "reminded" for x in a1) and any(x["action"] == "escalated" for x in a2)
+
+
+def test_s5_engineer_extends_budget_after_escalation_and_agent_recovers(platform):
+    p = platform
+    p.inject_failure("fixer", "sabotage")                 # every patch is a no-op: all attempts fail
+    cid = p.create_case("priya", "Collection dashboard total for 9 Dec is wrong.")
+    p.post_message(cid, "priya", "It is higher than the finance report by 15,000; reversed payments seem included.")
+    assert p.store.get_case(cid)["stage"] == "escalated"
+    p.inject_failure("fixer", None)
+    p.extend_budget(cid, "dev")
+    c = p.store.get_case(cid)
+    outcomes = [a["outcome"] for a in c["state"]["fix"]["attempts"]]
+    assert c["stage"] == "follow_up" and c["state"]["pending"]["kind"] == "merge"
+    assert outcomes == ["contradicts", "green"]          # revisits the hypothesis, then fixes it
+    assert not c["state"]["flags"].get("human_extended")

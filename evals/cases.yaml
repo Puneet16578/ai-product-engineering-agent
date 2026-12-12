@@ -89,7 +89,7 @@
 - id: s2_productivity
   scenario: 2
   opening: {user: meera, text: "We need AI to improve agent productivity."}
-  answers: {pm_metric: "Calls per hour matters most, target 15% up.", pm_scope: "Both teams, this quarter."}
+  answers: {pm_problem: "Team B agents sit idle between calls, so fewer customers are reached and overdue amounts grow.", pm_metric: "Calls per hour matters most, target 15% up.", pm_scope: "Both teams, this quarter."}
   actions: [approve_prd]
   expect: {type: feature, prd: true, tickets: true, non_ai_option: true, solution_recorded_as_proposal: true}
 

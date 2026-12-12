@@ -719,8 +719,7 @@ class Platform:
         cands.sort(key=lambda x: -x[0])
         # Product discovery goes one question at a time: the next question depends on the last answer,
         # and one free-text reply cannot be split between two open questions.
-        generic_pm = stage == "prd" and any(u["id"] in ("pm_problem", "pm_users", "pm_outcome") for _, u in cands)
-        return [u for _, u in cands[:1 if generic_pm else 2]]
+        return [u for _, u in cands[:1 if stage == "prd" else 2]]
 
     def _predicted_changes(self, case, u) -> int:
         st = case["state"]
@@ -910,6 +909,7 @@ class Platform:
     # ================================================= stage: investigate
     def _stage_investigate(self, case):
         st = case["state"]
+        st["flags"].pop("human_extended", None)     # the extension is used up once investigation restarts
         facts = self._facts_of(st)
         if not st.get("bug_statement"):
             st["bug_statement"] = {
@@ -1432,13 +1432,15 @@ class Platform:
             if qs:
                 st["budgets"]["pm_rounds"] = st["budgets"].get("pm_rounds", 0) + 1
                 intro = self._pm_challenge(case)
+                if st["budgets"]["pm_rounds"] > 1:
+                    intro = ""                     # the data and framing were shown with the first question
                 lines = []
                 for q in qs:
                     rec = self._asked_rec(st, q["id"])
                     if rec is not None and rec.get("resolved") is False:      # follow-up, not a new question
                         rec.update(followups=rec.get("followups", 0) + 1, answer=None)
-                        lines.append(f"{rec.get('weak_reason') or 'One thing is still missing.'} {q['question']} "
-                                     f"({q.get('example', '')})")
+                        lines.append(f"{rec.get('weak_reason') or 'One thing is still missing.'} {q['question']}"
+                                     + (f" (for example: {q['example']})" if q.get("example") else ""))
                         intro = ""
                     else:
                         st["asked"].append({"unknown_id": q["id"], "question": q["question"], "answer": None, "ts": now()})
@@ -1496,16 +1498,24 @@ class Platform:
                 {"id": "O4", "name": "Agent-assist prompts during calls", "impact": "PTP rate", "effort": "L", "risk": "distraction", "deps": "real-time ASR"},
             ]
             metric = f.get("target_metric", "calls per hour")
-            chosen = "O2+O1" if "call" in metric else "O1"
+            # Recommend what addresses the problem the stakeholder named, not a fixed default.
+            prob = str(f.get("business_problem", "")).lower()
+            named = [o for o, hit in (("O2", re.search(r"idle|wait|between calls|pacing|dial", prob)),
+                                       ("O1", re.search(r"wrap|notes?\b|after (the )?calls?|disposition|typing", prob))) if hit]
+            chosen = "+".join(named) or ("O2+O1" if "call" in metric else "O1")
+            parts = self._outcome_parts(str(f.get("target_metric", "")))
             reqs = [("summaries", "include", "Generate a call summary and suggested disposition within 10s of call end; agent can edit before saving"),
                     ("pacing", "include", f"Restore dialer pacing for {idle_team} to the documented default (see linked case)"),
                     ("consent", "include", "Only summarise calls where recording consent is captured")]
-            metrics = [{"metric": metric, "baseline": "from agent_activity (per team, last 4 days)",
-                        "target": f.get("target_value", "(target not given - open question)")},
-                       {"metric": "wrap-up minutes per shift", "baseline": f"{wrap:.0%} of shift", "target": "-30%"}]
+            target = f.get("target_value") or parts["target"]
+            metrics = [{"metric": metric, "baseline": parts["baseline"] or "from agent_activity (per team, last 4 days)",
+                        "target": target or "(target not given - open question)", "by": parts["when"]},
+                       # Not stated by anyone: shown as a suggestion so it is not read as agreed.
+                       {"metric": "wrap-up minutes per shift", "baseline": f"{wrap:.0%} of shift",
+                        "target": "(suggested -30%; to agree with ops)"}]
             edge = ["regional languages / code-mixed calls", "calls without recording consent", "summary is wrong: agent edits, edits logged",
                     "very short calls (<20s)"]
-            if not f.get("target_value"):
+            if not target:
                 openq.append("What numeric target for the chosen metric counts as success?")
             st["assumptions"].append("Assumes wrap-up time is mostly note-taking (not confirmed with agents)")
         elif comp == "reports":
@@ -2145,6 +2155,8 @@ class Platform:
     # =================================================== stage: escalated
     def _stage_escalated(self, case):
         st = case["state"]
+        if st["flags"].get("human_extended"):
+            return      # an engineer extended the budget: go back to investigate, do not re-escalate
         if st.get("escalation_report"):
             if not st["flags"].get("human_extended"):
                 self._wait(case, {"kind": "takeover"})

@@ -114,6 +114,11 @@ UNKNOWNS = {
          "question": "Is it all customers or a specific template?"},
     ],
     "productivity": [
+        # Asked one at a time: problem first (grounded in the activity data shown with it), then the
+        # number that should move, then scope. Seen in a demo run: asked together, one reply was
+        # filed as both the metric and the scope.
+        {"id": "pm_problem", "fact": "business_problem", "required": True, "ask": "user", "free_text": True,
+         "question": "Looking at that data, which problem should this solve first: idle time waiting between calls, time spent on notes and wrap-up after calls, or something else? And what does it cost the business today?"},
         {"id": "pm_metric", "fact": "target_metric", "required": True, "ask": "user", "free_text": True,
          "question": "Which outcome matters most to leadership here (calls per hour, promise-to-pay rate, amount collected), and what target would count as success?"},
         {"id": "pm_scope", "fact": "teams_in_scope", "required": True, "ask": "user", "free_text": True,
@@ -211,10 +216,16 @@ def weak_pm_answer(uid: str, answer: str) -> str | None:
     if uid == "pm_problem":
         if re.match(r"^(we )?(don'?t|do not) have (this|it|anything)|^(it'?s |this is |a )?(new|brand new)\b", a) or len(a.split()) < 5:
             return "That tells me it doesn't exist yet, but not what goes wrong today without it."
+        # "We just want to use AI" restates the solution; it names no pain.
+        if re.search(r"\b(want|need|use|using|add|get|have)\b.{0,20}\b(ai|automation|tool|feature|app)\b", a) and not PAIN.search(a) \
+                and not re.search(r"idle|wrap|notes|between calls|fewer|too (much|many|long)|overdue", a):
+            return "That restates the solution. What goes wrong today that it should fix?"
     if uid == "pm_outcome" and not re.search(r"%|percent|\bfrom\b.+\bto\b|reduc|increas|\bcut\b|fewer|lower|higher|faster|"
                                             r"\bdown\b|\bup\b|improv|target|zero|no more|within", a):
         return "That describes who or what is involved, but not which number should change or by how much."
-    if uid == "pm_users" and not re.search(r"agent|lead|customer|manager|staff|team|user|finance|compliance|ops|people|"
+    if uid == "pm_metric" and not re.search(r"\d", a):
+        return "That names what matters, but not the number that would count as success (for example 'calls per hour from 9 to 11')."
+    if uid in ("pm_users", "pm_scope") and not re.search(r"agent|lead|customer|manager|staff|team|user|finance|compliance|ops|people|"
                                           r"everyone|\ball\b|\d", a):
         return "I still don't know who would use it or who else it affects."
     return None
