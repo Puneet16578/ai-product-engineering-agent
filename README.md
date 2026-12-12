@@ -19,6 +19,190 @@ decision that it can revise, and follows the right path to closure:
 
 Follow-ups, reminders, escalations, reopening and an auditable event log run around all of these paths.
 
+<p align="center">
+  <a href="https://ai-engineering-agent-demo.streamlit.app/"><img alt="Live demo" src="https://img.shields.io/badge/Live%20demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white"></a>
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-143%20passing-2EA44F">
+  <img alt="Evals" src="https://img.shields.io/badge/evals-21%2F21%20%C2%B7%20PRD%2064%2F64-2EA44F">
+  <img alt="LLM" src="https://img.shields.io/badge/LLM-offline%20%7C%20hybrid%20%7C%20Azure%20%7C%20Claude-6F42C1">
+</p>
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    %% ───────────── People ─────────────
+    subgraph USERS["👥 People & roles (RBAC)"]
+        direction TB
+        REQ["🙋 Requesters<br/>Ops · Team leads"]
+        PO["🧭 Product owner"]
+        ENG["🛠️ Engineers"]
+        CMP["⚖️ Compliance"]
+    end
+
+    %% ───────────── Front ends ─────────────
+    subgraph FRONT["🖥️ Front ends"]
+        direction TB
+        UI["Web UI<br/>chat · evidence · timeline · PRD"]
+        ST["Streamlit demo<br/>5 one-click scenarios"]
+        API["FastAPI<br/>23 REST endpoints"]
+    end
+
+    %% ───────────── Brain ─────────────
+    subgraph CORE["🧠 Orchestrator · app/platform.py"]
+        direction TB
+        SUP{{"Supervisor loop<br/>stage graph from workflow.yaml"}}
+        INTAKE["💬 Intake agent<br/>tools first, then 1 question at a time"]
+        CLS["🏷️ Classifier<br/>scored · explained · revisable"]
+        INV["🔎 Investigator<br/>logs · data · deploys · code"]
+        FIX["🧪 Fixer<br/>failing test → patch → full suite"]
+        PM["📄 PM agent<br/>challenge solution → grounded PRD"]
+        FU["🔁 Follow-up<br/>verify · reopen · close"]
+        VOICE["🗣️ Voice<br/>plain-language replies"]
+    end
+
+    %% ───────────── Guard rails ─────────────
+    subgraph GUARD["🛡️ Guard rails"]
+        direction TB
+        POL["Policy engine<br/>guards · budgets · transitions"]
+        GW["Tool gateway<br/>risk classes R0–R5<br/>R5 production = always denied"]
+        LEDGER["Append-only decision ledger<br/>conflicts never overwritten"]
+    end
+
+    %% ───────────── Models ─────────────
+    subgraph MODELS["🤖 Model layer · app/llm.py"]
+        direction TB
+        OFF["Offline reasoner<br/>$0 · deterministic"]
+        HYB["Hybrid<br/>offline facts + model reasoning"]
+        AZ["Azure AI Foundry<br/>gpt-4.1-mini · gpt-oss-120b"]
+        CL["Anthropic Claude"]
+    end
+
+    %% ───────────── World ─────────────
+    subgraph WORLD["🏦 Sandbox collections app"]
+        direction TB
+        LOGS[("Logs · job runs<br/>deploy history")]
+        DB[("Read-only DB<br/>seed data")]
+        CODE["Source + git workspaces<br/>dashboard · dialer · reports"]
+        TESTS["pytest<br/>visible + hidden tests"]
+    end
+
+    %% ───────────── Memory ─────────────
+    subgraph STORE["💾 Memory · SQLite"]
+        direction TB
+        EVT[("Cases · events<br/>tamper-proof triggers")]
+        KN[("Knowledge<br/>learned fixes · learned PRDs")]
+        AUD[("Tool & LLM call audit<br/>cost budget")]
+    end
+
+    REQ & PO & ENG & CMP --> UI & ST
+    UI --> API --> SUP
+    ST --> SUP
+    SUP --> INTAKE --> CLS
+    CLS -->|bug / config / rule| INV
+    CLS -->|feature / enhancement| PM
+    INV -->|confirmed cause| FIX
+    FIX -->|PR for human review| FU
+    PM -->|approved PRD → tickets| FU
+    INTAKE & INV & FIX & PM & FU -.-> VOICE
+    SUP <--> POL
+    INV & FIX --> GW
+    PM --> LEDGER
+    GW --> LOGS & DB & CODE & TESTS
+    CLS & INV & FIX & PM -.-> MODELS
+    SUP --> EVT
+    FIX & PM -->|learn on merge / approval| KN
+    KN -->|reuse offline, $0| INV
+    GW --> AUD
+
+    classDef people fill:#1f6feb,stroke:#58a6ff,color:#fff
+    classDef front fill:#8250df,stroke:#d2a8ff,color:#fff
+    classDef core fill:#0d1117,stroke:#3fb950,color:#e6edf3,stroke-width:2px
+    classDef guard fill:#9a3412,stroke:#fb923c,color:#fff
+    classDef model fill:#6f42c1,stroke:#c297ff,color:#fff
+    classDef world fill:#0e7490,stroke:#67e8f9,color:#fff
+    classDef store fill:#374151,stroke:#9ca3af,color:#fff
+    class REQ,PO,ENG,CMP people
+    class UI,ST,API front
+    class SUP,INTAKE,CLS,INV,FIX,PM,FU,VOICE core
+    class POL,GW,LEDGER guard
+    class OFF,HYB,AZ,CL model
+    class LOGS,DB,CODE,TESTS world
+    class EVT,KN,AUD store
+```
+
+### Case lifecycle: every request is a state machine
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> intake: user describes problem
+    intake --> classify: gathering complete
+    classify --> duplicate: same open / released issue
+    classify --> investigate: needs evidence
+    classify --> prd: feature or enhancement
+    investigate --> classify: evidence says different type
+    investigate --> fix: confirmed bug cause
+    investigate --> config_change: confirmed config issue
+    investigate --> explain: intended behaviour (e.g. 7 PM rule)
+    investigate --> escalated: budget exhausted
+    escalated --> investigate: engineer extends budget
+    fix --> investigate: fix contradicts cause
+    fix --> open_pr: repro fails on base, suite green
+    open_pr --> follow_up: human merges & releases
+    config_change --> follow_up: owner (+ compliance) approves
+    explain --> follow_up
+    prd --> ticketing: product owner approves
+    ticketing --> follow_up
+    duplicate --> investigate: regression
+    follow_up --> investigate: "still broken" (reopen)
+    follow_up --> closed: requester confirms
+    closed --> [*]
+```
+
+### Bug path: proven with a failing test before any fix
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 🙋 Requester
+    participant A as 🧠 Agent
+    participant G as 🛡️ Tool gateway
+    participant S as 🏦 Sandbox
+    actor E as 🛠️ Engineer
+    U->>A: "The collection dashboard is showing incorrect numbers."
+    A->>G: deploy history, logs (before asking anything)
+    G-->>A: dashboard changed 9 Dec (D-103)
+    A->>U: Which number, which date? Higher or lower, by how much?
+    U->>A: Yesterday's daily total, ~38,000 lower than the bank
+    A->>G: read-only SQL + code search
+    G->>S: query payments around midnight
+    S-->>A: payments after 18:30 UTC missing → cause: tz_boundary
+    A->>S: write failing test (must FAIL on current code)
+    A->>S: patch in isolated git branch → full test suite green
+    A->>E: Pull request with evidence & test
+    E->>A: Merge & release
+    A->>U: "Does it match the bank statement now?"
+    U->>A: Yes ✅ → case closed, fix learned for next time
+```
+
+### What the evaluation shows
+
+| Metric | Result |
+|---|---|
+| Classification accuracy (21 scripted cases) | **100 %** |
+| Root-cause accuracy | **100 %** |
+| Fixes passing hidden tests | **4 / 4**, false-fix rate **0 %** |
+| Questions asked per case | **1.0** (tools first, then ask) |
+| Silent overwrites of agreed requirements | **0** |
+| Production actions executed by the agent | **0** (R5 always denied) |
+| Hybrid mode cost per eval case | **≈ $0.00015** |
+
+Ablations in [evals/results/RESULTS.md](evals/results/RESULTS.md) show what breaks when each guard rail is removed
+(for example, turning off the test-first guard makes **75 %** of fixes false).
+Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 > Design document: *Autonomous AI Product & Engineering Agent: architecture and workflow*
 > (Puneet Gupta). This repository implements that design. Where it deviates, the reason is in
 > [docs/DECISION_LOG.md](docs/DECISION_LOG.md).
@@ -37,7 +221,7 @@ uses for its workspaces.
 
 ```bash
 pip install -r requirements.txt
-python -m pytest                      # 40 platform + sandbox tests
+python -m pytest                      # 143 platform + sandbox tests
 python evals/run_evals.py             # AI evaluation suite -> evals/results/RESULTS.md
 python evals/run_evals.py --ablations # + feature switch-off comparison
 uvicorn app.main:app --reload         # UI at http://localhost:8000
